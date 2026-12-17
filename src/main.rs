@@ -1,5 +1,7 @@
 mod listener;
 mod log;
+#[allow(dead_code)] // Wired into the worker in M2.
+mod scrobble;
 
 use std::process::ExitCode;
 
