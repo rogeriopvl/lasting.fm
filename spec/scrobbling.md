@@ -63,8 +63,10 @@ must be correct under all of these.
   a play (D-14).
 - **SCR-7** When an event for the same track carries a different `duration`, the current
   play keeps its progress and takes the new duration; its threshold and loop deadlines
-  are recomputed from it. If the new duration makes the track ineligible (SCR-10), the
-  play is abandoned (→ `Idle`).
+  are recomputed from it, and any deadline already passed fires at once. Progress is
+  capped at the new duration, so a correction causes at most one loop. If the new
+  duration makes the track ineligible (SCR-10), including a same-track event without
+  `Total Time`, the play is abandoned (→ `Idle`).
 
 ## 2. Eligibility
 
@@ -163,7 +165,10 @@ Deadline-driven transitions:
 - **SCR-41** Monotonic time is an abstract type in the core (e.g. milliseconds), so tests
   can drive it without real clocks.
 - **SCR-43** Before handling an event stamped at `t`, every deadline due at or before `t`
-  MUST be processed first, so ordering does not depend on worker latency.
+  MUST be processed first, so ordering does not depend on worker latency. Conversely, the
+  worker MUST hand over every event already received before firing deadlines: it calls
+  `on_deadline` only when its wait times out, never because a deadline looks due. Time
+  inside the state machine never runs backwards.
 - **SCR-42** The sleep notification is delivered to the headless daemon (Q-5)
   [verified]. If one is ever missed, the monotonic clock does not advance during sleep,
   so the play behaves as if paused, and `Wake` (SCR-35) still abandons it.
