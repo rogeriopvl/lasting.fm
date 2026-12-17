@@ -89,7 +89,7 @@ Hand-rolled or minimal argument parsing (no heavy CLI framework, SYS-62).
 - **SYS-47** A panic in the worker MUST terminate the process (non-zero), so launchd
   restarts it, instead of leaving a listener with a dead worker (`panic = "abort"`).
 - **SYS-48 (wake)** Observe `NSWorkspaceDidWakeNotification` on the same centre as SYS-44
-  → `Wake` (SCR-35). [assumed; verified by the M2 manual check]
+  → `Wake` (SCR-35). [verified]
 
 ## 6. Status
 
