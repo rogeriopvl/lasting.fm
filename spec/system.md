@@ -42,7 +42,7 @@ Hand-rolled or minimal argument parsing (no heavy CLI framework, SYS-62).
 | `BIN run [-v] [--dump-events]` | Run the daemon in the foreground (SYS-40). `-v` = debug logging. `--dump-events` logs every `userInfo` key/value/type of each `playerInfo` notification (needed for Q-1..Q-4). |
 | `BIN auth` | Interactive Last.fm login (LFM-10), then SYS-13. |
 | `BIN install` | Write the LaunchAgent plist and load it (SYS-30). |
-| `BIN uninstall [--purge]` | Unload and remove the plist. `--purge` also deletes the Keychain items and the data dir, after a y/N confirmation. |
+| `BIN uninstall [--purge]` | Unload and remove the plist. `--purge` also deletes the Keychain items, the data dir and the log dir, after a y/N confirmation (which names any unsent scrobbles). |
 | `BIN status` | Print status (SYS-51). |
 | `BIN --version`, `BIN --help` | As usual. |
 
@@ -60,7 +60,16 @@ Hand-rolled or minimal argument parsing (no heavy CLI framework, SYS-62).
   out first and reloads.
 - **SYS-31** `ProgramArguments` MUST NOT point into a version-specific Homebrew
   `Cellar` path. If the resolved executable is under `…/Cellar/…`, use
-  `<brew prefix>/bin/BIN` instead.
+  `<brew prefix>/bin/BIN` instead; if that link is missing, `install` fails and says to
+  run `brew link`. After `brew upgrade`, the running agent still runs the old binary
+  until `install` is run again (formula caveats say so).
+- **SYS-33** `install` prints the program and log paths, a note if a daemon not started
+  by an already-installed agent holds the lock, and a hint to run `BIN auth` if no
+  username is stored. `auth` restarts the agent (`launchctl kickstart -k`) if installed.
+- **SYS-34** `uninstall --purge` refuses (exit 1) while a daemon still holds the lock
+  after the agent is booted out, i.e. a terminal `run`: deleting its data dir would lose
+  its queue and let a later agent run next to it. Its confirmation names unsent
+  scrobbles, an unreadable queue file and set-aside `queue.json.corrupt-*` files.
 - **SYS-32** `uninstall` runs `launchctl bootout gui/<uid>/fm.lasting.agent` (ignoring
   "not loaded") and removes the plist.
 
@@ -78,7 +87,10 @@ Hand-rolled or minimal argument parsing (no heavy CLI framework, SYS-62).
   (SCR-43), then the event, then perform outputs. No polling, no periodic ticks.
 - **SYS-42** Single instance: `run` takes an exclusive `flock` on the lock file; if the
   lock is held, it exits with code 1 and "already running". This prevents a manual `run`
-  next to the agent from double-scrobbling.
+  next to the agent from double-scrobbling. Exception: when started by the agent
+  (`XPC_SERVICE_NAME` = the label [unverified]; setting it by hand outside launchd makes macOS abort any process, so it is checked only under the real agent), it logs once and waits for the lock
+  instead, so `KeepAlive` does not restart it every 10 s while a terminal `run` is up.
+  Others (e.g. `status`) probe the lock with a shared, non-blocking `flock`.
 - **SYS-43** Observe `com.apple.Music.playerInfo` on
   `NSDistributedNotificationCenter`. [verified]
 - **SYS-44 (sleep)** Observe `NSWorkspaceWillSleepNotification` on
@@ -99,6 +111,12 @@ Hand-rolled or minimal argument parsing (no heavy CLI framework, SYS-62).
 - **SYS-50** The worker writes `status.json` atomically whenever any of these change:
   `daemon_started_at`, `last_scrobble` (artist, track, timestamp), `last_error` (message,
   time), `needs_auth` (bool). Written on change only, never periodically.
+  `last_scrobble` is the newest entry Last.fm accepted (not ignored ones). At start the
+  previous `last_scrobble` and `last_error` are kept and `needs_auth` is reset to false,
+  since the credentials were just read again. A failed write is logged and never stops
+  the daemon. A scrobble dropped under LFM-42 is recorded as `last_error`.
+  With the daemon stopped, `status` shows a stored `needs_auth` as "the last run needed
+  re-auth", since `auth` may have been run since.
 - **SYS-51** `BIN status` prints, without network calls:
   - daemon: running / not running (lock held?), and installed / not installed (plist
     exists)
@@ -121,7 +139,9 @@ Hand-rolled or minimal argument parsing (no heavy CLI framework, SYS-62).
 - **SYS-60** Idle (nothing playing, empty queue): 0 wake-ups from the daemon itself; CPU
   0%. Manual check: `top` / Activity Monitor "Idle Wake Ups".
 - **SYS-61** Resident memory SHOULD stay under 10 MB; stripped release binary SHOULD
-  be under 3 MB.
+  be under 3 MB. [measured 2026-12-17, M5, arm64: binary 1.0 MB; idle daemon 2.3 MB in
+  `top` (5.9 MB RSS in `ps`, shared pages included), 0 idle wake-ups, 0.0% CPU,
+  3 threads (SYS-40)]
 - **SYS-62** Dependencies are kept minimal and each must justify itself. Expected set:
   `objc2`, `objc2-foundation`, `objc2-app-kit`, `block2`, `ureq` (native TLS), `md5`,
   `serde` + `serde_json`, plus a hidden-input helper (e.g. `rpassword`). No async

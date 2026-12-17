@@ -47,6 +47,6 @@ file only sequences the work.
 ## M5 — Install, status, distribution (SYS-20..32, SYS-50..51, SYS-61, SYS-64)
 
 - `install` / `uninstall [--purge]`, `status`, Homebrew Cellar path rule.
-- Homebrew tap formula; `cargo install` check.
+- Homebrew tap formula (D-11: Homebrew only; `cargo install` dropped).
 - **Done when:** fresh install → login → reboot → scrobbles without any manual step;
   `status` is accurate; footprint targets measured and recorded.
