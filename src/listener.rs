@@ -1,4 +1,4 @@
-//! macOS observers on the main thread's run loop (SYS-43..45).
+//! macOS observers on the main thread's run loop (SYS-43..45, SYS-48).
 //!
 //! M0: events are only logged. `--dump-events` logs every `userInfo` key with its value
 //! and Objective-C class, to answer Q-1..Q-5.
@@ -11,7 +11,8 @@ use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{MainThreadMarker, msg_send};
 use objc2_app_kit::{
     NSRunningApplication, NSWorkspace, NSWorkspaceApplicationKey,
-    NSWorkspaceDidTerminateApplicationNotification, NSWorkspaceWillSleepNotification,
+    NSWorkspaceDidTerminateApplicationNotification, NSWorkspaceDidWakeNotification,
+    NSWorkspaceWillSleepNotification,
 };
 use objc2_foundation::{
     NSDictionary, NSDistributedNotificationCenter, NSNotification, NSNumber, NSObjectProtocol,
@@ -43,6 +44,9 @@ fn register(dump_events: bool) -> Vec<Retained<ProtocolObject<dyn NSObjectProtoc
     let will_sleep = RcBlock::new(move |_n: NonNull<NSNotification>| {
         info!("event: system will sleep");
     });
+    let did_wake = RcBlock::new(move |_n: NonNull<NSNotification>| {
+        info!("event: system did wake");
+    });
     let did_terminate =
         RcBlock::new(move |n: NonNull<NSNotification>| on_app_terminated(unsafe { n.as_ref() }));
 
@@ -62,6 +66,12 @@ fn register(dump_events: bool) -> Vec<Retained<ProtocolObject<dyn NSObjectProtoc
                 None,
                 None,
                 &will_sleep,
+            ),
+            workspace_center.addObserverForName_object_queue_usingBlock(
+                Some(NSWorkspaceDidWakeNotification),
+                None,
+                None,
+                &did_wake,
             ),
             workspace_center.addObserverForName_object_queue_usingBlock(
                 Some(NSWorkspaceDidTerminateApplicationNotification),
