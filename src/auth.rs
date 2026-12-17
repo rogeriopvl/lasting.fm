@@ -9,8 +9,10 @@ use serde_json::Value;
 use crate::keychain::{self, Credentials};
 use crate::lastfm::{Client, Error};
 
-/// auth.getSession error for a token the user has not approved yet. [assumed, Q-8]
+/// auth.getSession errors (LFM-10): not approved yet, expired, invalid.
 const TOKEN_NOT_AUTHORIZED: i64 = 14;
+const TOKEN_EXPIRED: i64 = 15;
+const TOKEN_INVALID: i64 = 4;
 const AGENT_LABEL: &str = "fm.lasting.agent";
 
 pub fn run() -> ExitCode {
@@ -63,6 +65,16 @@ fn login() -> Result<(), String> {
                 code: TOKEN_NOT_AUTHORIZED,
                 ..
             }) => println!("Not approved yet: approve in the browser, then press Enter again."),
+            Err(Error::Api {
+                code: TOKEN_EXPIRED | TOKEN_INVALID,
+                ..
+            }) => {
+                return Err(
+                    "the approval link is no longer valid (links last 60 minutes); \
+                     run `lastingfm auth` again"
+                        .into(),
+                );
+            }
             Err(e) => return Err(explain(&e)),
         }
     };

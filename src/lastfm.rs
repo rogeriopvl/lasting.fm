@@ -153,13 +153,15 @@ mod tests {
             ("artist[10]", "x"),
             ("api_key", "k"),
             ("artist[0]", "æ"),
+            ("artist[1]", "z"),
         ]);
         assert_eq!(
             signature_base(&p, "s"),
-            "api_keykartist[0]æartist[10]xartist[2]ymethodtrack.scrobbles"
+            // ASCII order: `artist[10]` before `artist[1]` and `artist[2]` (LFM-6).
+            "api_keykartist[0]æartist[10]xartist[1]zartist[2]ymethodtrack.scrobbles"
         );
         // Expected value from `md5 -s` on the string above (UTF-8).
-        assert_eq!(sign(&p, "s"), "897c77cb9fb4c20e26f1b2988f1e45ea");
+        assert_eq!(sign(&p, "s"), "f0c013e68b63efc723884f915620a6a7");
     }
 
     #[test]
