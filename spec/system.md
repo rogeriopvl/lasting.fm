@@ -21,10 +21,13 @@
   ever written to disk outside the Keychain, printed, or logged.
 - **SYS-11** Keychain reads and writes go through `/usr/bin/security` (D-9), so the item
   ACL trusts a stable Apple-signed binary and upgrades of `BIN` do not cause prompts.
-  [assumed, Q-7]
-- **SYS-12** Secrets MUST NOT be passed as command-line arguments (visible in `ps`). If
-  Q-7 shows `security` cannot take them another way, fall back to the native Keychain API
-  (`security-framework` crate) and document the re-approval prompt after upgrades.
+  [verified, Q-7] Writes run `security -i` and send `add-generic-password -U …` lines on
+  its stdin; reads run `find-generic-password -w` and take the value from its stdout.
+- **SYS-12** Secrets MUST NOT be passed as command-line arguments (visible in `ps`). With
+  `security -i` the process's argv is only `security -i` [verified, Q-7]. Because
+  `security -i` tokenises its input line, stored values are limited to ASCII letters,
+  digits, `.`, `_` and `-` (at most 256 bytes); anything else is rejected before writing.
+  `security`'s own stderr is discarded, as it may echo the command line.
 - **SYS-13** Credentials are read at daemon start. After `BIN auth` stores new
   credentials, it restarts the running agent (`launchctl kickstart -k
   gui/<uid>/fm.lasting.agent`) so they take effect; if the agent is not installed, it

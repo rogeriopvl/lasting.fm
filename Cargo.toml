@@ -9,6 +9,9 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWorkspace", "NSRunningApplication"] }
 block2 = "0.6"
 libc = "0.2"
+ureq = { version = "3", default-features = false, features = ["native-tls"] }
+md5 = "0.7"
+serde_json = "1"
 
 # SYS-47: a panic anywhere must end the process so launchd restarts it.
 [profile.dev]

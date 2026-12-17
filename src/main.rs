@@ -1,5 +1,8 @@
+mod auth;
 mod clock;
 mod daemon;
+mod keychain;
+mod lastfm;
 mod listener;
 mod log;
 mod paths;
@@ -30,6 +33,7 @@ Options:
 
 enum Command {
     Run { verbose: bool, dump_events: bool },
+    Auth,
     Help,
     Version,
     NotImplemented(&'static str),
@@ -60,7 +64,10 @@ fn parse(args: &[String]) -> Result<Command, String> {
                 dump_events,
             })
         }
-        "auth" => no_options("auth"),
+        "auth" => match rest.first() {
+            None => Ok(Command::Auth),
+            Some(arg) => Err(format!("unexpected argument '{arg}' for 'auth'")),
+        },
         "install" => no_options("install"),
         "status" => no_options("status"),
         "uninstall" => match rest {
@@ -82,6 +89,7 @@ fn main() -> ExitCode {
         }
     };
     match command {
+        Command::Auth => auth::run(),
         Command::Help => {
             println!("{USAGE}");
             ExitCode::SUCCESS

@@ -7,9 +7,11 @@
 ## 1. Protocol basics
 
 - **LFM-1** API root: `https://ws.audioscrobbler.com/2.0/`. Responses are requested
-  with `format=json`. [assumed, Q-8]
+  with `format=json`; errors come back as `{"error": <code>, "message": …}`. [verified
+  against the live API with `auth.getToken`]
 - **LFM-2** Write methods (`track.updateNowPlaying`, `track.scrobble`) and the auth
-  methods are sent as HTTP `POST` with a form-encoded body. [assumed, Q-8]
+  methods are sent as HTTP `POST` with a form-encoded body. [verified for `auth.getToken`;
+  the rest assumed, Q-8]
 - **LFM-3** Every request MUST use HTTPS and SHOULD have a request timeout (connect plus
   read) of 15 s, so a dead network never blocks the worker indefinitely.
 - **LFM-4** A `User-Agent` of `lasting.fm/<version>` is sent; it MUST NOT contain

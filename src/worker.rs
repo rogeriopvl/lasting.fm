@@ -6,8 +6,9 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Duration;
 
 use crate::clock;
+use crate::keychain;
 use crate::scrobble::{Mono, Output, PlayerEvent, Scrobbler, Track, TrackInfo, Wall};
-use crate::{debug, info};
+use crate::{debug, error, info, warn};
 
 /// An event stamped when the notification was received, on the listener thread (SCR-1).
 #[derive(Debug)]
@@ -27,6 +28,12 @@ pub enum Msg {
 
 /// Runs until every sender is gone.
 pub fn run(rx: Receiver<Msg>) {
+    // SYS-13: credentials are read once, at start. Used for sending from M4 on.
+    match keychain::load() {
+        Ok(Some(creds)) => info!("authenticated as {}", creds.username),
+        Ok(None) => warn!("not authenticated: run `lastingfm auth`"),
+        Err(e) => error!("cannot read credentials: {e}"),
+    }
     let mut machine = Scrobbler::new();
     loop {
         // SYS-41: block until the next event or the next deadline, with no periodic ticks.
