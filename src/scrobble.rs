@@ -146,6 +146,11 @@ impl Scrobbler {
     }
 
     /// Processes every deadline due at or before `now` (SCR-40).
+    ///
+    /// Callers must hand over every event already received before calling this (SCR-43):
+    /// with `mpsc`, call it only when `recv_timeout` times out. Time inside the machine never
+    /// runs backwards, so an event stamped before an earlier `on_deadline` is treated as
+    /// happening at that later instant.
     pub fn on_deadline(&mut self, now: Mono, wall: Wall) -> Vec<Output> {
         let mut out = Vec::new();
         self.process_due(now, wall, &mut out);
@@ -240,9 +245,11 @@ impl Scrobbler {
             (PlayerEvent::Playing(info), State::Playing { mut play, since })
                 if info.is_same_track(&play.track) =>
             {
-                // SCR-30: a duplicate, but it may correct the duration (SCR-7).
+                // SCR-30: a duplicate, but it may correct the duration (SCR-7). Progress is
+                // banked first so the correction can cap it.
+                play.played += now - since;
                 if update_duration(&mut play, &info) {
-                    State::Playing { play, since }
+                    State::Playing { play, since: now }
                 } else {
                     State::Idle
                 }
@@ -311,8 +318,10 @@ fn new_play(info: &TrackInfo, now: Mono, wall: Wall, out: &mut Vec<Output>) -> S
     }
 }
 
-/// SCR-7: takes a corrected duration for the same track. Returns `false` if the track is
-/// no longer eligible, in which case the play must be abandoned.
+/// SCR-7: takes a corrected duration for the same track, capping banked progress at it so
+/// a correction causes at most one loop. `play.played` must include all progress so far.
+/// Returns `false` if the track is no longer eligible (including a missing duration), in
+/// which case the play must be abandoned.
 fn update_duration(play: &mut Play, info: &TrackInfo) -> bool {
     if info.duration_ms == Some(play.track.duration_ms) {
         return true;
@@ -320,6 +329,7 @@ fn update_duration(play: &mut Play, info: &TrackInfo) -> bool {
     match info.eligible() {
         Some(track) => {
             play.track.duration_ms = track.duration_ms;
+            play.played = play.played.min(track.duration_ms);
             true
         }
         None => false,
@@ -558,6 +568,9 @@ mod tests {
 
     #[test]
     fn t15_thirty_seconds_is_too_short() {
+        let mut h = H::new();
+        assert_eq!(h.ev(PlayerEvent::Playing(info("X", 30)), 0.0), vec![]);
+        assert_eq!(h.deadline(), None);
         assert_eq!(info("X", 30).eligible(), None);
         let just_over = TrackInfo {
             duration_ms: Some(30_001),
@@ -637,6 +650,34 @@ mod tests {
             h.ev(PlayerEvent::Playing(shorter.clone()), 60.0),
             vec![scrobble(&shorter, wall(0.0))]
         );
+    }
+
+    #[test]
+    fn t20_large_duration_cut_loops_at_most_once() {
+        let mut h = H::playing_a();
+        let cut = TrackInfo {
+            duration_ms: Some(31_000),
+            ..a()
+        };
+        // Only the scrobble already due at 150; progress is capped at 31 s.
+        assert_eq!(
+            h.ev(PlayerEvent::Playing(cut.clone()), 290.0),
+            vec![scrobble(&a(), wall(0.0))]
+        );
+        assert_eq!(h.deadline(), Some(ms(295.0)));
+        assert_eq!(h.tick(295.0), vec![now_playing(&cut)]);
+        assert_eq!(h.deadline(), Some(ms(295.0 + 15.5 - 5.0)));
+    }
+
+    #[test]
+    fn t20_missing_duration_for_same_track_abandons_the_play() {
+        let mut h = H::playing_a();
+        let no_duration = TrackInfo {
+            duration_ms: None,
+            ..a()
+        };
+        assert_eq!(h.ev(PlayerEvent::Playing(no_duration), 10.0), vec![]);
+        assert_eq!(h.deadline(), None);
     }
 
     #[test]
