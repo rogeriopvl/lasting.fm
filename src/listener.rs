@@ -1,9 +1,11 @@
 //! macOS observers on the main thread's run loop (SYS-43..45, SYS-48).
 //!
-//! M0: events are only logged. `--dump-events` logs every `userInfo` key with its value
-//! and Objective-C class, to answer Q-1..Q-5.
+//! Observers only stamp the notification (SCR-1), turn it into a `PlayerEvent` and send it
+//! to the worker; no other work happens on this thread. The exception is `--dump-events`,
+//! a diagnostic mode that also logs every `userInfo` key with its value and class.
 
 use std::ptr::NonNull;
+use std::sync::mpsc::Sender;
 
 use block2::RcBlock;
 use objc2::rc::Retained;
@@ -19,40 +21,65 @@ use objc2_foundation::{
     NSRunLoop, NSString,
 };
 
-use crate::{debug, info};
+use crate::clock;
+use crate::info;
+use crate::scrobble::{PlayerEvent, TrackInfo};
+use crate::worker::{Msg, Stamped};
 
 const PLAYER_INFO: &str = "com.apple.Music.playerInfo";
 const MUSIC_BUNDLE_ID: &str = "com.apple.Music";
 
 /// Registers the observers and runs the main run loop forever.
-pub fn run(_mtm: MainThreadMarker, dump_events: bool) -> ! {
+pub fn run(_mtm: MainThreadMarker, tx: Sender<Msg>, dump_events: bool) -> ! {
     // The observer tokens must stay alive for as long as the run loop runs.
-    let _observers = register(dump_events);
+    let _observers = register(tx, dump_events);
     info!("listening for Apple Music events");
     NSRunLoop::currentRunLoop().run();
     // `run` returns only if no input sources are attached, which our observers prevent.
     unreachable!("main run loop exited");
 }
 
-fn register(dump_events: bool) -> Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>> {
+type Observer = Retained<ProtocolObject<dyn NSObjectProtocol>>;
+
+fn register(tx: Sender<Msg>, dump_events: bool) -> Vec<Observer> {
     let distributed = NSDistributedNotificationCenter::defaultCenter();
     let workspace_center = NSWorkspace::sharedWorkspace().notificationCenter();
 
-    let player_info = RcBlock::new(move |n: NonNull<NSNotification>| {
-        on_player_info(unsafe { n.as_ref() }, dump_events)
-    });
-    let will_sleep = RcBlock::new(move |_n: NonNull<NSNotification>| {
-        info!("event: system will sleep");
-    });
-    let did_wake = RcBlock::new(move |_n: NonNull<NSNotification>| {
-        info!("event: system did wake");
-    });
-    let did_terminate =
-        RcBlock::new(move |n: NonNull<NSNotification>| on_app_terminated(unsafe { n.as_ref() }));
+    let player_info = {
+        let tx = tx.clone();
+        RcBlock::new(move |n: NonNull<NSNotification>| {
+            let (mono, wall) = (clock::mono_now(), clock::wall_now());
+            let n = unsafe { n.as_ref() };
+            if dump_events && let Some(info) = n.userInfo() {
+                dump(&info);
+            }
+            let msg = match parse_player_info(n) {
+                Ok(event) => Msg::Event(Stamped { event, mono, wall }),
+                Err(reason) => Msg::Ignored(reason),
+            };
+            send(&tx, msg);
+        })
+    };
+    let simple = |event: PlayerEvent| {
+        let tx = tx.clone();
+        RcBlock::new(move |_n: NonNull<NSNotification>| send(&tx, stamp(event.clone())))
+    };
+    let will_sleep = simple(PlayerEvent::Sleep);
+    let did_wake = simple(PlayerEvent::Wake);
+    let did_terminate = {
+        let tx = tx.clone();
+        RcBlock::new(move |n: NonNull<NSNotification>| {
+            let msg = stamp(PlayerEvent::MusicQuit);
+            if is_music(unsafe { n.as_ref() }) {
+                send(&tx, msg);
+            }
+        })
+    };
 
     let name = NSString::from_str(PLAYER_INFO);
-    // SAFETY: no `object` filter is given, and the blocks are 'static and only log, so they
-    // are safe to call from the run loop of the main thread (queue `None` = posting thread).
+    // SAFETY: no `object` filter is given, and the blocks are 'static and only send on a
+    // channel, so they are safe to call from the main thread's run loop (queue `None` =
+    // the posting thread, which for these centres is the thread that registered).
     unsafe {
         vec![
             distributed.addObserverForName_object_queue_usingBlock(
@@ -83,26 +110,46 @@ fn register(dump_events: bool) -> Vec<Retained<ProtocolObject<dyn NSObjectProtoc
     }
 }
 
-fn on_player_info(n: &NSNotification, dump_events: bool) {
-    let Some(info) = n.userInfo() else {
-        info!("event: playerInfo without userInfo");
-        return;
-    };
-    if dump_events {
-        dump(&info);
-    } else {
-        let get = |key: &str| string_value(&info, key).unwrap_or_else(|| "<missing>".to_owned());
-        debug!(
-            "event: playerInfo state={} artist={} name={}",
-            get("Player State"),
-            get("Artist"),
-            get("Name")
-        );
+fn stamp(event: PlayerEvent) -> Msg {
+    Msg::Event(Stamped {
+        event,
+        mono: clock::mono_now(),
+        wall: clock::wall_now(),
+    })
+}
+
+/// The worker only stops if it died; exit so launchd restarts the daemon (SYS-47).
+fn send(tx: &Sender<Msg>, msg: Msg) {
+    if tx.send(msg).is_err() {
+        std::process::exit(1);
     }
 }
 
-fn on_app_terminated(n: &NSNotification) {
-    let Some(info) = n.userInfo() else { return };
+/// SCR-3, SCR-4: typed lookups; an unknown or missing state is not an event.
+fn parse_player_info(n: &NSNotification) -> Result<PlayerEvent, String> {
+    let Some(info) = n.userInfo() else {
+        return Err("playerInfo without userInfo".into());
+    };
+    let track = || TrackInfo {
+        name: string_value(&info, "Name"),
+        artist: string_value(&info, "Artist"),
+        album: string_value(&info, "Album"),
+        duration_ms: number_value(&info, "Total Time")
+            .filter(|&ms| ms >= 0)
+            .map(|ms| ms as u64),
+    };
+    match string_value(&info, "Player State").as_deref() {
+        Some("Playing") => Ok(PlayerEvent::Playing(track())),
+        Some("Paused") => Ok(PlayerEvent::Paused(track())),
+        Some("Stopped") => Ok(PlayerEvent::Stopped),
+        other => Err(format!("playerInfo with Player State {other:?}")),
+    }
+}
+
+fn is_music(n: &NSNotification) -> bool {
+    let Some(info) = n.userInfo() else {
+        return false;
+    };
     let key: &AnyObject = unsafe { NSWorkspaceApplicationKey };
     let bundle_id = info
         .objectForKey(key)
@@ -111,9 +158,7 @@ fn on_app_terminated(n: &NSNotification) {
                 .and_then(|app| app.bundleIdentifier())
         })
         .map(|id| id.to_string());
-    if bundle_id.as_deref() == Some(MUSIC_BUNDLE_ID) {
-        info!("event: Music terminated");
-    }
+    bundle_id.as_deref() == Some(MUSIC_BUNDLE_ID)
 }
 
 fn dump(info: &NSDictionary) {
@@ -154,4 +199,11 @@ fn string_value(info: &NSDictionary, key: &str) -> Option<String> {
     let key = NSString::from_str(key);
     let value = info.objectForKey(&key)?;
     value.downcast_ref::<NSString>().map(|s| s.to_string())
+}
+
+/// Typed lookup (SCR-3): a value that is not an `NSNumber` counts as absent.
+fn number_value(info: &NSDictionary, key: &str) -> Option<i64> {
+    let key = NSString::from_str(key);
+    let value = info.objectForKey(&key)?;
+    value.downcast_ref::<NSNumber>().map(|n| n.longLongValue())
 }

@@ -1,7 +1,10 @@
+mod clock;
+mod daemon;
 mod listener;
 mod log;
-#[allow(dead_code)] // Wired into the worker in M2.
+mod paths;
 mod scrobble;
+mod worker;
 
 use std::process::ExitCode;
 
@@ -102,8 +105,7 @@ fn main() -> ExitCode {
                 eprintln!("lastingfm: must run on the main thread");
                 return ExitCode::from(1);
             };
-            info!("lastingfm {VERSION} starting");
-            listener::run(mtm, dump_events)
+            daemon::run(mtm, dump_events)
         }
     }
 }

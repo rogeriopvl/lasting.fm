@@ -67,6 +67,7 @@ Hand-rolled or minimal argument parsing (no heavy CLI framework, SYS-62).
   - **Main thread:** Cocoa run loop (`NSRunLoop::run`) [verified] hosting the
     observers (SYS-43..45, SYS-48). Observers only build `PlayerEvent`s (stamped per SCR-1) and
     send them over a `std::sync::mpsc` channel. No I/O on this thread.
+    (Threads the system creates itself, such as idle libdispatch workers, don't count.)
   - **Worker thread:** owns the state machine, the Last.fm client, the queue and the
     status file.
 - **SYS-41** Worker loop: block on `recv_timeout(earliest of state-machine deadline and

@@ -10,6 +10,10 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", 
 block2 = "0.6"
 libc = "0.2"
 
+# SYS-47: a panic anywhere must end the process so launchd restarts it.
+[profile.dev]
+panic = "abort"
+
 [profile.release]
 lto = true
 codegen-units = 1
