@@ -17,7 +17,7 @@ file only sequences the work.
 ## M1 — State machine (SCR-*)
 
 - Pure core: `TrackInfo`, eligibility, identity, play model, transitions, deadlines.
-- **Done when:** every scenario T-1..T-19 is a passing unit test; no macOS imports in the
+- **Done when:** every scenario T-1..T-24 is a passing unit test; no macOS imports in the
   module.
 
 ## M2 — Daemon wiring (SYS-40..47)

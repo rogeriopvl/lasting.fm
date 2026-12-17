@@ -194,7 +194,7 @@ Track `A`: 300 s (threshold 150 s). Track `B`: 600 s (threshold 240 s). Track `S
 | T-8 | Playing A since 0 | `Playing(B)` at 100 | A discarded (no scrobble); `NowPlaying(B)` |
 | T-9 | Idle | `Playing(S)` | no output; stays Idle |
 | T-10 | Idle | `Playing` with empty album, or no `Total Time` | no output |
-| T-11 | Playing A since 0 (wall start W) | no events | `Scrobble(A, W)` at 150; loop at 305 → new play, `NowPlaying(A)`, timestamp `W'` with `W' = wall(305) - 5`; scrobble again at 455 |
+| T-11 | Playing A since 0 (wall start W) | no events | `Scrobble(A, W)` at 150; loop at 305 → new play, `NowPlaying(A)`, timestamp `W'` with `W' = wall(305) - 5`; the new play starts with `played` = 5 (SCR-31), so it scrobbles again at 450 |
 | T-12 | Playing A since 0 | `Sleep` at 100 | Idle; no scrobble; later `Playing(A)` → new play |
 | T-13 | Playing A since 0 | `Stopped` / `MusicQuit` at 100 | Idle; no scrobble |
 | T-14 | Track 600 s | — | threshold = 240 s (4-minute cap) |
