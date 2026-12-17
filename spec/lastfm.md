@@ -49,7 +49,8 @@ Run by `BIN auth` (see SYS-20).
 - **LFM-20** On each `NowPlaying(track)` output, call `track.updateNowPlaying` with
   `artist`, `track`, `album`, `duration` (seconds, rounded down), `api_key`, `sk`,
   `api_sig`.
-- **LFM-21** `albumArtist` is sent when present and different from `artist` (Q-2).
+- **LFM-21** *Withdrawn:* Music provides no album artist (Q-2), so `albumArtist` is never
+  sent.
 - **LFM-22** Now-playing is **best effort**: sent once, never retried, never queued.
   Failures are logged at debug level. It is skipped while there are no credentials.
 
@@ -60,12 +61,12 @@ Every scrobble goes through a persistent queue (write-ahead), even when online.
 - **LFM-30** On each `Scrobble(track, timestamp)` output, the entry is **appended to the
   queue and persisted before** any network attempt.
 - **LFM-31** Queue file: `~/Library/Application Support/lasting.fm/queue.json` (JSON
-  array; each entry: `artist`, `track`, `album`, `album_artist?`, `duration_secs`,
+  array; each entry: `artist`, `track`, `album`, `duration_secs`,
   `timestamp`). Writes are atomic: write a temp file in the same directory, `fsync`,
   `rename`.
 - **LFM-32** Flushing sends entries oldest first in batches of **at most 50** via
   `track.scrobble` (indexed parameters `artist[i]`, `track[i]`, `timestamp[i]`,
-  `album[i]`, `duration[i]`, `albumArtist[i]`). [assumed, Q-8]
+  `album[i]`, `duration[i]`). [assumed, Q-8]
 - **LFM-33** After a successful response, every entry of that batch is removed from the
   queue, **whether accepted or ignored**. Each ignored scrobble is logged at warn level
   with its reason. Ignored entries are never retried.

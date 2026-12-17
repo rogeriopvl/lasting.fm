@@ -25,7 +25,8 @@ file only sequences the work.
 - Listener → channel → worker loop with `recv_timeout`; lock file; SIGTERM; logging
   (SYS-55..57). Outputs only logged at this point.
 - **Done when:** running `run -v` and playing music shows correct now-playing/scrobble
-  decisions in the log; idle shows no wake-ups (SYS-60).
+  decisions in the log; sleeping and waking the Mac logs `Sleep` and `Wake` (SYS-48);
+  idle shows no wake-ups (SYS-60).
 
 ## M3 — Secrets and auth (SYS-10..13, LFM-1..12; resolves Q-7, Q-8)
 

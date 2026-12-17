@@ -14,32 +14,68 @@ The listener (see [system.md](system.md)) turns OS notifications into `PlayerEve
 | `Paused(track)` | `playerInfo`, `Player State` = `Paused` [verified] | `TrackInfo` |
 | `Stopped` | `playerInfo`, `Player State` = `Stopped` [verified] | — |
 | `MusicQuit` | Music app terminated (SYS-45) | — |
-| `Sleep` | System about to sleep (SYS-44) | — |
+| `Sleep` | System about to sleep (SYS-44) [verified] | — |
+| `Wake` | System woke up (SYS-48) | — |
 
 - **SCR-1** Each event MUST carry a monotonic instant and a wall-clock time captured
   **when the notification is received** on the listener thread, not when the worker
   processes it. Worker delays (e.g. a slow HTTP call) must not skew play time.
-- **SCR-2** `TrackInfo` contains `name`, `artist`, `album`, `duration` (from
-  `Total Time`, milliseconds), and optionally `persistent_id` and `album_artist` if
-  present in `userInfo` [assumed, Q-2].
+- **SCR-2** `TrackInfo` contains `name`, `artist`, `album` and `duration` (from
+  `Total Time`, milliseconds); any of them may be absent. `userInfo` has no persistent
+  ID, album artist or media-kind key (Q-2) [verified]; `Genre` and `Composer` are not
+  used.
 - **SCR-3** Values MUST be read via typed lookups (`NSString` / `NSNumber`); a key with
   an unexpected type is treated as absent.
 - **SCR-4** A `playerInfo` notification with a missing or unknown `Player State` MUST be
   ignored (logged at debug level).
+- **SCR-6** A `Playing` or `Paused` notification with neither `Name` nor `Artist` carries
+  no track and MUST be ignored (logged at debug level). Music sends one to three of these
+  (state only) right before the full event whenever playback starts or the source changes
+  [verified]. `Stopped` always carries only the state and is never ignored.
+
+### Observed notification behaviour [verified]
+
+Recorded with `run --dump-events` on macOS 27.3 (M0 probes, 2026-12-17). The state machine
+must be correct under all of these.
+
+- Keys: `Album`, `Artist`, `Genre`, `Name`, `Player State`, `Total Time`, and sometimes
+  `Composer`. Nothing else.
+- Starting playback or changing source: 1–3 state-only events (`Stopped` / `Paused` /
+  `Playing`), then the full `Playing` event, usually twice within ~100 ms.
+- Every seek sends a duplicate `Playing` for the same track.
+- Pause and resume can arrive as two events of opposite state a few ms apart (`Playing`
+  then `Paused` on pause, `Paused` then `Playing` on resume).
+- `Total Time` can change during a play of the same track, within the first ~25 s
+  (seen: 177000 → 177293, 260000 → 260897, 483000 → 483307). Not every track does it.
+- Repeat-one looping and restarting the track with ⏮ send **no** event (Q-1).
+- Live radio: the station sends `Name` (station name) and `Player State` only, repeated
+  whenever its metadata refreshes; a song on a live station sends `Name`, `Artist`,
+  `Album` and `Genre` but **no** `Total Time` (Q-3).
+- Quitting Music (⌘Q) sends a state-only `Stopped`, followed ~150 ms later by the app
+  termination notification (Q-4).
+- System sleep: the will-sleep notification reaches the headless daemon; ~0.6 s **later**
+  Music sends `Playing` then `Paused` for the current track (Q-5).
 
 ### Track identity
 
-- **SCR-5** Two `TrackInfo`s are the **same track** if both have a `persistent_id` and
-  they are equal; otherwise if `artist`, `name`, `album` and `duration` are all exactly
-  equal.
+- **SCR-5** Two `TrackInfo`s are the **same track** if `artist`, `name` and `album` are
+  all exactly equal. `duration` is not part of identity, because Music corrects it during
+  a play (D-14).
+- **SCR-7** When an event for the same track carries a different `duration`, the current
+  play keeps its progress and takes the new duration; its threshold and loop deadlines
+  are recomputed from it. If the new duration makes the track ineligible (SCR-10), the
+  play is abandoned (→ `Idle`).
 
 ## 2. Eligibility
 
 - **SCR-10** A track is **eligible** only if `name`, `artist` and `album` are non-empty
   after trimming whitespace, and `duration` is present and **greater than 30 000 ms**.
 - **SCR-11** Radio, internet streams, podcasts and other non-music items MUST be
-  ineligible. SCR-10 is expected to exclude most of them; any extra discriminator (e.g. a
-  media-kind key) is added once Q-3 is resolved.
+  ineligible. SCR-10 is sufficient (Q-3): live radio stations carry no `Artist`, `Album`
+  or `Total Time`, and songs on live radio carry no `Total Time` [verified]. Podcasts play
+  in the separate Podcasts app and never reach this daemon. Internet streams (File → Open
+  Stream) and artist/song stations are untested; stations are expected to play ordinary
+  catalogue tracks, which are scrobbled like any other music.
 - **SCR-12** Ineligible tracks produce no output (no now-playing, no scrobble).
 
 ## 3. Thresholds and constants
@@ -80,7 +116,7 @@ Outputs (effects returned to the caller; the state machine never does I/O):
 `scrobbled = false`, and emit `NowPlaying(track)`. If the new track is ineligible, go to
 `Idle` with no output instead.
 
-| State ↓ / Event → | `Playing(T)` | `Paused(T)` | `Stopped` / `MusicQuit` / `Sleep` |
+| State ↓ / Event → | `Playing(T)` | `Paused(T)` | `Stopped` / `MusicQuit` / `Sleep` / `Wake` |
 |---|---|---|---|
 | **Idle** | new play → `Playing` | stay `Idle` | stay `Idle` |
 | **Playing(P)** | same track: ignore (SCR-30)<br>different: new play → `Playing` | same track: freeze `played` → `Paused`<br>different: abandon P → `Idle` | abandon P → `Idle` |
@@ -95,12 +131,15 @@ Deadline-driven transitions:
 | `Paused(P)` | `now - paused_at` reaches `PAUSE_EXPIRY` | abandon P → `Idle` (SCR-32) |
 
 - **SCR-30** `Playing(T)` for the track already playing is a duplicate (e.g. the second
-  `Playing` after pause/resume [verified]) and MUST NOT start a new play.
+  `Playing` after pause/resume, or the one sent on every seek [verified]) and MUST NOT
+  start a new play.
 - **SCR-31 (repeat-one)** When `played` exceeds `duration + LOOP_MARGIN` with no
   intervening event, the track is assumed to have looped. A new play of the same track
   starts. To keep accuracy, its `played` is set to the overshoot (`played - duration`) and
   its `started_at` to `now - overshoot`. Consequence (accepted, D-4): a backwards seek can
-  make this fire early and lead to a second scrobble. To revisit after Q-1.
+  make this fire early and lead to a second scrobble. Music sends no event on a loop or
+  on a restart with ⏮ (Q-1) [verified], so a restart is indistinguishable from continued
+  listening and simply keeps accumulating `played` (accepted, D-4).
 - **SCR-32 (pause expiry)** A pause shorter than `PAUSE_EXPIRY` keeps the play; at
   exactly `PAUSE_EXPIRY` or later the play is abandoned. A later `Playing` of the same
   track is then a new play, which may scrobble again.
@@ -108,6 +147,10 @@ Deadline-driven transitions:
   scrobbled. Playback resuming after wake arrives as `Playing(T)` in `Idle`, so it starts
   a new play.
 - **SCR-34** Abandoning a play that has not scrobbled discards it silently.
+- **SCR-35 (wake)** `Wake` also abandons the current play (D-15). This drops the stale play
+  created by the `Playing` + `Paused` pair Music sends just after `Sleep` [verified], which
+  would otherwise resume later with a pre-sleep `started_at`. The `NowPlaying` that pair
+  triggers before sleep is accepted (now-playing is best effort, LFM-22).
 
 ## 6. Time interface
 
@@ -121,15 +164,18 @@ Deadline-driven transitions:
   can drive it without real clocks.
 - **SCR-43** Before handling an event stamped at `t`, every deadline due at or before `t`
   MUST be processed first, so ordering does not depend on worker latency.
-- **SCR-42** If a `Sleep` event is missed (Q-5), the monotonic clock does not advance
-  during sleep, so the play behaves as if paused. This is an acceptable fallback.
+- **SCR-42** The sleep notification is delivered to the headless daemon (Q-5)
+  [verified]. If one is ever missed, the monotonic clock does not advance during sleep,
+  so the play behaves as if paused, and `Wake` (SCR-35) still abandons it.
 
 ## 7. Known limitations (accepted)
 
 - **SCR-50** If the daemon starts while a track is already playing, that play is not
   tracked until the next event (Music emits nothing until state changes).
 - **SCR-51** If Music dies without any event and SYS-45 also fails, the play continues
-  accumulating and may scrobble or loop. SYS-45 exists to prevent this.
+  accumulating and may scrobble or loop. SYS-45 exists to prevent this. A normal quit
+  sends both `Stopped` and the termination notification (Q-4) [verified]; a crash is
+  untested and accepted as is.
 
 ## 8. Scenarios (each maps to at least one unit test)
 
@@ -157,3 +203,8 @@ Track `A`: 300 s (threshold 150 s). Track `B`: 600 s (threshold 240 s). Track `S
 | T-17 | Playing A since 0 | `Paused(B)` at 50 | Idle; A discarded |
 | T-18 | Idle | — | `next_deadline() == None` |
 | T-19 | Paused A at 100 | `Playing(A)` at exactly 700 (expiry instant) | Expired: new play (deadline processed first) |
+| T-20 | Playing A since 0 | `Playing(A)` at 20 with duration 301 s | no output; same play kept; scrobble deadline moves to 150.5 (`min(301/2, 240)`); loop deadline moves to 306 |
+| T-21 | Playing A since 0 | `Playing` / `Paused` with no `Name` and no `Artist` at 50 | ignored; no output; deadline still at 150 |
+| T-22 | Playing A since 0 | `Playing` with only `Name` (radio station) at 50 | A discarded; Idle; no output |
+| T-23 | Playing A since 0 | `Sleep` at 100, `Playing(A)` at 100.6, `Paused(A)` at 100.6, `Wake` at 200 | `NowPlaying(A)` at 100.6; Idle after `Wake`; no scrobble; later `Playing(A)` → new play |
+| T-24 | Playing A since 0 | `Paused(A)` at 100, `Playing(A)` at 100.004 (opposite-state pair on resume) | play kept; `NowPlaying(A)` on resume; scrobble at 150.004 |

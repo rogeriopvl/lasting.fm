@@ -56,6 +56,8 @@ and inspect it.
 | D-11 | Distribution: `cargo install` and a Homebrew tap. | |
 | D-12 | Losing the in-progress play on crash is acceptable. | Rare; low value. |
 | D-13 | Executable, Cargo package and Homebrew formula are all `lastingfm`. | Cargo rejects `.` in names; one name everywhere is consistent. `lastingfm` was free on crates.io and in Homebrew (checked 2026-12-17). |
+| D-14 | Track identity is `artist` + `name` + `album`; duration is excluded and updated in place. | Music corrects `Total Time` during a play; including it would drop the play and lose the scrobble. [verified] |
+| D-15 | System wake **also** cancels the current play. | Music sends `Playing` + `Paused` just after the sleep notification, leaving a stale play that could resume with a pre-sleep timestamp. |
 
 Note: the main README's "freeze on `Paused`/`Stopped`" predates D-2; this spec supersedes it.
 
@@ -65,11 +67,11 @@ Each must be resolved (and the spec amended) before the milestone that depends o
 
 | ID | Question | How to resolve | Affects |
 |----|----------|----------------|---------|
-| Q-1 | Does Music emit a `playerInfo` event when a track loops (repeat-one) or is restarted from the beginning? | Event dump probe. | SCR-31 |
-| Q-2 | Full `userInfo` key set: is there a `PersistentID`, `Album Artist`, a kind/media-type field? | Event dump probe. | SCR-2, SCR-10, LFM-21 |
-| Q-3 | What do radio, internet streams, podcasts, and Apple Music 1-style stations look like in the notification? | Event dump probe. | SCR-11 |
-| Q-4 | Does quitting (or a crash of) Music emit `Stopped`? | Probe; quit Music while playing. | SCR-51, SYS-45 |
-| Q-5 | Does a headless process receive `NSWorkspaceWillSleepNotification` (no NSApplication)? | Probe; sleep the machine. | SYS-44, SCR-42 |
+| Q-1 | ~~Event on repeat-one loop or restart?~~ Resolved: neither sends an event (SCR-31). | — | — |
+| Q-2 | ~~Full `userInfo` key set?~~ Resolved: `Album`, `Artist`, `Genre`, `Name`, `Player State`, `Total Time`, sometimes `Composer`; no persistent ID, album artist or media kind (SCR-2, SCR-5, LFM-21). | — | — |
+| Q-3 | ~~Radio, streams, podcasts?~~ Resolved: SCR-10 excludes live radio; podcasts never reach Music; internet streams and artist stations untested (SCR-11). | — | — |
+| Q-4 | ~~Does quitting Music emit `Stopped`?~~ Resolved: quit sends `Stopped` and the termination notification; a crash is untested (SCR-51, SYS-45). | — | — |
+| Q-5 | ~~Sleep notification delivered to a headless process?~~ Resolved: yes; Music then sends `Playing` + `Paused` (SYS-44, SCR-35, D-15). | — | — |
 | Q-6 | Does Last.fm ignore an exact duplicate scrobble (same artist/track/timestamp)? | Manual test against the real API. | LFM-35 |
 | Q-7 | Can secrets be written via `security add-generic-password` **without** appearing in argv (visible to `ps`)? Does reading via `security find-generic-password -w` avoid prompts across binary upgrades? | Probe. Fallback: `security-framework` crate (native API) and accept a re-approval prompt after upgrades. | SYS-10..13 |
 | Q-8 | Last.fm API details (error codes, ignored-scrobble codes, max timestamp age, token/session lifetime) were written from memory; the docs were unreachable from the tooling. | Read the official docs (`last.fm/api`) and amend `lastfm.md`. | LFM-* |

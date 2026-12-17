@@ -65,7 +65,7 @@ Hand-rolled or minimal argument parsing (no heavy CLI framework, SYS-62).
 
 - **SYS-40** `run` uses exactly two long-lived threads:
   - **Main thread:** Cocoa run loop (`NSRunLoop::run`) [verified] hosting the
-    observers (SYS-43..45). Observers only build `PlayerEvent`s (stamped per SCR-1) and
+    observers (SYS-43..45, SYS-48). Observers only build `PlayerEvent`s (stamped per SCR-1) and
     send them over a `std::sync::mpsc` channel. No I/O on this thread.
   - **Worker thread:** owns the state machine, the Last.fm client, the queue and the
     status file.
@@ -78,14 +78,17 @@ Hand-rolled or minimal argument parsing (no heavy CLI framework, SYS-62).
 - **SYS-43** Observe `com.apple.Music.playerInfo` on
   `NSDistributedNotificationCenter`. [verified]
 - **SYS-44 (sleep)** Observe `NSWorkspaceWillSleepNotification` on
-  `NSWorkspace.sharedWorkspace.notificationCenter` → `Sleep`. [assumed, Q-5]
+  `NSWorkspace.sharedWorkspace.notificationCenter` → `Sleep`. [verified]
 - **SYS-45 (Music quit)** Observe `NSWorkspaceDidTerminateApplicationNotification`; if
-  the bundle id is `com.apple.Music` → `MusicQuit`. Emitted regardless of Q-4, so a crash
-  without `Stopped` is also covered.
+  the bundle id is `com.apple.Music` → `MusicQuit`. A normal quit sends both `Stopped` and
+  this notification [verified]; observing it also covers a crash without `Stopped`
+  (untested).
 - **SYS-46** On `SIGTERM` (launchd stop), the daemon exits promptly with code 0. The
   queue is already durable (LFM-30); the in-progress play is dropped (D-12).
 - **SYS-47** A panic in the worker MUST terminate the process (non-zero), so launchd
   restarts it, instead of leaving a listener with a dead worker (`panic = "abort"`).
+- **SYS-48 (wake)** Observe `NSWorkspaceDidWakeNotification` on the same centre as SYS-44
+  → `Wake` (SCR-35). [assumed; verified by the M2 manual check]
 
 ## 6. Status
 
