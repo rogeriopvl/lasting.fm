@@ -1,13 +1,16 @@
-//! The worker thread (SYS-40, SYS-41): owns the state machine and performs its outputs.
-//!
-//! M2: outputs are only logged.
+//! The worker thread (SYS-40, SYS-41): owns the state machine, the queue and the Last.fm
+//! client, and performs the state machine's outputs.
 
+use std::path::Path;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Duration;
 
 use crate::clock;
 use crate::keychain;
+use crate::lastfm::Client;
+use crate::queue::{Entry, Queue};
 use crate::scrobble::{Mono, Output, PlayerEvent, Scrobbler, Track, TrackInfo, Wall};
+use crate::submit::Submitter;
 use crate::{debug, error, info, warn};
 
 /// An event stamped when the notification was received, on the listener thread (SCR-1).
@@ -27,19 +30,46 @@ pub enum Msg {
 }
 
 /// Runs until every sender is gone.
-pub fn run(rx: Receiver<Msg>) {
-    // SYS-13: credentials are read once, at start. Used for sending from M4 on.
-    match keychain::load() {
-        Ok(Some(creds)) => info!("authenticated as {}", creds.username),
-        Ok(None) => warn!("not authenticated: run `lastingfm auth`"),
-        Err(e) => error!("cannot read credentials: {e}"),
+pub fn run(rx: Receiver<Msg>, data_dir: &Path) {
+    // SYS-13: credentials are read once, at start.
+    let client = match keychain::load() {
+        Ok(Some(creds)) => {
+            info!("authenticated as {}", creds.username);
+            Some(Client::new(
+                &creds.api_key,
+                &creds.api_secret,
+                Some(&creds.session_key),
+            ))
+        }
+        Ok(None) => {
+            warn!("not authenticated: scrobbles are queued until you run `lastingfm auth`");
+            None
+        }
+        Err(e) => {
+            error!("cannot read credentials, scrobbles are queued: {e}");
+            None
+        }
+    };
+    let (queue, problem) = Queue::load(data_dir.join("queue.json"));
+    if let Some(problem) = problem {
+        error!("{problem}");
     }
+    if !queue.is_empty() {
+        info!("{} queued scrobble(s) from before", queue.entries().len());
+    }
+    let mut submitter = Submitter::new(queue, client);
+    submitter.flush(clock::mono_now()); // LFM-34
+
     let mut machine = Scrobbler::new();
     loop {
-        // SYS-41: block until the next event or the next deadline, with no periodic ticks.
-        // Deadlines fire only on a timeout, so events already queued always go first
-        // (SCR-43).
-        let msg = match machine.next_deadline() {
+        // SYS-41: block until the next event or the earliest deadline (state machine or
+        // retry), with no periodic ticks. Deadlines fire only on a timeout, so events
+        // already queued always go first (SCR-43).
+        let deadline = [machine.next_deadline(), submitter.retry_deadline()]
+            .into_iter()
+            .flatten()
+            .min();
+        let msg = match deadline {
             None => match rx.recv() {
                 Ok(msg) => Some(msg),
                 Err(_) => return,
@@ -62,19 +92,24 @@ pub fn run(rx: Receiver<Msg>) {
                 debug!("ignored notification: {reason}");
                 continue;
             }
-            None => machine.on_deadline(clock::mono_now(), clock::wall_now()),
+            None => {
+                let now = clock::mono_now();
+                let outputs = machine.on_deadline(now, clock::wall_now());
+                submitter.on_timer(now);
+                outputs
+            }
         };
         for output in outputs {
-            perform(output);
-        }
-    }
-}
-
-fn perform(output: Output) {
-    match output {
-        Output::NowPlaying(track) => debug!("now playing: {}", describe_track(&track)),
-        Output::Scrobble { track, timestamp } => {
-            info!("scrobble: {} @ {timestamp}", describe_track(&track))
+            match output {
+                Output::NowPlaying(track) => {
+                    debug!("now playing: {}", describe_track(&track));
+                    submitter.now_playing(&track);
+                }
+                Output::Scrobble { track, timestamp } => {
+                    info!("scrobble: {} @ {timestamp}", describe_track(&track));
+                    submitter.enqueue(Entry::new(&track, timestamp), clock::mono_now());
+                }
+            }
         }
     }
 }

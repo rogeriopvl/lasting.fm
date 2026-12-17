@@ -8,12 +8,25 @@ use std::time::Duration;
 use serde_json::Value;
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
+use crate::queue::Entry;
+use crate::scrobble::Track;
+
 /// LFM-1
 const API_ROOT: &str = "https://ws.audioscrobbler.com/2.0/";
 /// LFM-3
 const TIMEOUT: Duration = Duration::from_secs(15);
 /// LFM-4: no personal data.
 const USER_AGENT: &str = concat!("lasting.fm/", env!("CARGO_PKG_VERSION"));
+
+/// What Last.fm did with one scrobble of a successful batch (LFM-33).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Accepted,
+    Ignored { code: i64, message: String },
+}
+
+/// LFM-32: at most this many scrobbles per `track.scrobble` call.
+pub const MAX_BATCH: usize = 50;
 
 #[derive(Debug)]
 pub enum Error {
@@ -112,13 +125,104 @@ impl Client {
     }
 }
 
+impl Client {
+    /// LFM-20
+    pub fn update_now_playing(&self, track: &Track) -> Result<(), Error> {
+        let duration = (track.duration_ms / 1000).to_string();
+        self.call(
+            "track.updateNowPlaying",
+            &[
+                ("artist", &track.artist),
+                ("track", &track.name),
+                ("album", &track.album),
+                ("duration", &duration),
+            ],
+        )
+        .map(|_| ())
+    }
+
+    /// LFM-32: one batch, indexed parameters; one outcome per entry, in order.
+    pub fn scrobble(&self, batch: &[Entry]) -> Result<Vec<Outcome>, Error> {
+        assert!(!batch.is_empty() && batch.len() <= MAX_BATCH);
+        let owned = scrobble_params(batch);
+        let params: Vec<(&str, &str)> = owned
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        let answer = self.call("track.scrobble", &params)?;
+        // Only an answer that reports scrobbles proves Last.fm processed the batch; anything
+        // else is retried rather than counted as sent.
+        if answer.get("scrobbles").is_none() {
+            return Err(Error::Transport(format!(
+                "track.scrobble answer without scrobbles: {answer}"
+            )));
+        }
+        Ok(parse_scrobble_outcomes(&answer, batch.len()))
+    }
+}
+
+fn scrobble_params(batch: &[Entry]) -> Vec<(String, String)> {
+    let mut params = Vec::with_capacity(batch.len() * 5);
+    for (i, e) in batch.iter().enumerate() {
+        params.push((format!("artist[{i}]"), e.artist.clone()));
+        params.push((format!("track[{i}]"), e.track.clone()));
+        params.push((format!("album[{i}]"), e.album.clone()));
+        params.push((format!("duration[{i}]"), e.duration_secs.to_string()));
+        params.push((format!("timestamp[{i}]"), e.timestamp.to_string()));
+    }
+    params
+}
+
+/// The JSON layout is not documented (the docs show XML), so this is lenient: `scrobble`
+/// may be one object or a list, and `code` a string or a number. If the per-entry details
+/// cannot be matched to the batch, every entry counts as accepted: the call succeeded, and
+/// keeping the entries would only resend them.
+fn parse_scrobble_outcomes(answer: &Value, expected: usize) -> Vec<Outcome> {
+    let items: Vec<&Value> = match answer.pointer("/scrobbles/scrobble") {
+        Some(Value::Array(list)) => list.iter().collect(),
+        Some(single @ Value::Object(_)) => vec![single],
+        _ => Vec::new(),
+    };
+    if items.len() != expected {
+        crate::warn!(
+            "unexpected track.scrobble response ({} results for {expected} scrobbles): {answer}",
+            items.len()
+        );
+        return vec![Outcome::Accepted; expected];
+    }
+    items
+        .into_iter()
+        .map(|item| {
+            let ignored = item.get("ignoredMessage");
+            let code = ignored
+                .and_then(|m| m.get("code"))
+                .and_then(|c| c.as_i64().or_else(|| c.as_str()?.trim().parse().ok()))
+                .unwrap_or(0);
+            if code == 0 {
+                Outcome::Accepted
+            } else {
+                let message = ignored
+                    .and_then(|m| m.get("#text"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_owned();
+                Outcome::Ignored { code, message }
+            }
+        })
+        .collect()
+}
+
 fn parse_response(status: u16, body: &str) -> Result<Value, Error> {
     let Ok(json) = serde_json::from_str::<Value>(body) else {
         return Err(Error::Transport(format!(
             "HTTP {status} without a JSON body"
         )));
     };
-    if let Some(code) = json.get("error").and_then(Value::as_i64) {
+    let code = json
+        .get("error")
+        .and_then(|c| c.as_i64().or_else(|| c.as_str()?.trim().parse().ok()));
+    if let Some(code) = code {
         let message = json
             .get("message")
             .and_then(Value::as_str)
@@ -179,6 +283,70 @@ mod tests {
             Err(Error::Api { code, message }) => println!("API error {code}: {message}"),
             other => panic!("expected an API error, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn scrobble_outcomes_accept_list_or_single_object() {
+        let list: Value = serde_json::from_str(
+            r##"{"scrobbles":{"scrobble":[
+                {"ignoredMessage":{"code":"0","#text":""}},
+                {"ignoredMessage":{"code":"1","#text":"Artist name failed filter"}}
+            ],"@attr":{"accepted":1,"ignored":1}}}"##,
+        )
+        .unwrap();
+        assert_eq!(
+            parse_scrobble_outcomes(&list, 2),
+            vec![
+                Outcome::Accepted,
+                Outcome::Ignored {
+                    code: 1,
+                    message: "Artist name failed filter".into()
+                }
+            ]
+        );
+        let single: Value = serde_json::from_str(
+            r##"{"scrobbles":{"scrobble":{"ignoredMessage":{"code":3,"#text":"too old"}}}}"##,
+        )
+        .unwrap();
+        assert_eq!(
+            parse_scrobble_outcomes(&single, 1),
+            vec![Outcome::Ignored {
+                code: 3,
+                message: "too old".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn scrobble_params_are_indexed() {
+        let batch = [crate::queue::tests::entry(1), crate::queue::tests::entry(2)];
+        let params = scrobble_params(&batch);
+        let get = |k: &str| {
+            params
+                .iter()
+                .find(|(name, _)| name == k)
+                .map(|(_, v)| v.as_str())
+        };
+        assert_eq!(get("artist[0]"), Some("Artist 1"));
+        assert_eq!(get("track[1]"), Some("Track 2"));
+        assert_eq!(get("album[1]"), Some("Album æ"));
+        assert_eq!(get("duration[0]"), Some("200"));
+        assert_eq!(get("timestamp[1]"), Some("1797000002"));
+        assert_eq!(params.len(), 10);
+    }
+
+    #[test]
+    fn string_error_codes_are_recognised() {
+        assert!(matches!(
+            parse_response(200, r#"{"error":"9","message":"Invalid session key"}"#),
+            Err(Error::Api { code: 9, .. })
+        ));
+    }
+
+    #[test]
+    fn unmatched_scrobble_response_counts_as_accepted() {
+        let odd: Value = serde_json::from_str(r#"{"scrobbles":{}}"#).unwrap();
+        assert_eq!(parse_scrobble_outcomes(&odd, 2), vec![Outcome::Accepted; 2]);
     }
 
     #[test]

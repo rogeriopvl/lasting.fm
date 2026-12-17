@@ -6,7 +6,9 @@ mod lastfm;
 mod listener;
 mod log;
 mod paths;
+mod queue;
 mod scrobble;
+mod submit;
 mod worker;
 
 use std::process::ExitCode;

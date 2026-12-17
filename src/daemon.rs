@@ -14,7 +14,14 @@ use crate::{error, info, listener, paths, worker};
 
 pub fn run(mtm: MainThreadMarker, dump_events: bool) -> ExitCode {
     // Kept open for the life of the process; the lock goes with it.
-    let _lock = match paths::data_dir().and_then(|dir| lock(&dir.join("daemon.lock"))) {
+    let data_dir = match paths::data_dir() {
+        Ok(dir) => dir,
+        Err(e) => {
+            error!("cannot create the data directory: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    let _lock = match lock(&data_dir.join("daemon.lock")) {
         Ok(Some(file)) => file,
         Ok(None) => {
             eprintln!("lastingfm: already running");
@@ -31,7 +38,7 @@ pub fn run(mtm: MainThreadMarker, dump_events: bool) -> ExitCode {
     let spawned = std::thread::Builder::new()
         .name("worker".into())
         .spawn(move || {
-            worker::run(rx);
+            worker::run(rx, &data_dir);
             // The listener holds the sender forever, so this is unreachable in practice.
             error!("worker stopped");
             std::process::exit(1);

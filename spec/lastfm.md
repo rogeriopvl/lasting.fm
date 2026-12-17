@@ -62,14 +62,16 @@ Run by `BIN auth` (see SYS-20).
   sent.
 - **LFM-22** Now-playing is **best effort**: sent once, never retried (as the docs
   require), never queued.
-  Failures are logged at debug level. It is skipped while there are no credentials.
+  Failures are logged at debug level. It is skipped while there are no credentials and
+  while re-authentication is needed (LFM-41).
 
 ## 4. Scrobbling and the offline queue
 
 Every scrobble goes through a persistent queue (write-ahead), even when online.
 
 - **LFM-30** On each `Scrobble(track, timestamp)` output, the entry is **appended to the
-  queue and persisted before** any network attempt.
+  queue and persisted before** any network attempt. If the write fails, the entry stays in
+  memory (error log) and is saved with the next successful write.
 - **LFM-31** Queue file: `~/Library/Application Support/lasting.fm/queue.json` (JSON
   array; each entry: `artist`, `track`, `album`, `duration_secs`,
   `timestamp`). Writes are atomic: write a temp file in the same directory, `fsync`,
@@ -82,15 +84,26 @@ Every scrobble goes through a persistent queue (write-ahead), even when online.
   queue, **whether accepted or ignored**. Each ignored scrobble is logged at warn level
   with its reason. Ignored entries are never retried. Ignored codes [docs]: 1 artist
   filtered, 2 track filtered, 3 timestamp too old, 4 timestamp too new, 5 daily scrobble
-  limit exceeded; more may be added, so unknown codes are logged as such.
-- **LFM-34** Flush triggers: right after an enqueue; at daemon start if the queue is not
-  empty; on the retry timer (LFM-40).
+  limit exceeded; more may be added, so unknown codes are logged as such. The JSON layout
+  is read leniently (`scrobble` as one object or a list, `code` as a string or a number).
+  Only an answer containing `scrobbles` counts as success; any other answer without an
+  error is treated as transient, so entries are never removed without proof. If the
+  results cannot be matched one-to-one to the batch, the answer is logged at warn level
+  and every entry counts as accepted.
+- **LFM-34** Flush triggers: right after an enqueue (even during a backoff, so a restored
+  connection is noticed with the next track; such an attempt never pushes the backoff
+  schedule later); at daemon start if the queue is not empty; on the retry timer
+  (LFM-40).
 - **LFM-35** A lost response can cause a retry of an already-recorded batch. v1 accepts
   this; Q-6 determines whether Last.fm itself drops exact duplicates.
 - **LFM-36** *Withdrawn:* the docs give no age limit; Last.fm ignores entries that are too
   old (ignored code 3), which LFM-33 already handles.
 - **LFM-37** Without credentials the daemon still queues scrobbles; it flushes once
   credentials become available (SYS-13).
+- **LFM-38** A queue file that cannot be parsed is moved aside to
+  `queue.json.corrupt-<unix time>` (never deleted), an error is logged, and the daemon
+  starts with an empty queue. If the file cannot be read or moved aside, it is never
+  written over: the queue lives in memory only until the daemon restarts (error log).
 
 ## 5. Errors and retry
 
@@ -115,6 +128,10 @@ Error classes:
   the status file (SYS-50), and logs an error naming `BIN auth`. It reloads credentials
   from the Keychain when signalled (SYS-13) and then resumes flushing.
 - **LFM-42** A permanent error on a batch MUST NOT block the queue forever: retry the
-  batch's entries one by one, drop the ones that still fail with a permanent error (warn
-  log with the entry), and keep the rest. A signature error (13) is treated as a bug: log
-  an error and keep the entries.
+  batch's entries one by one, and drop the ones that still fail with a permanent error
+  (warn log with the entry) **only if at least one entry of the batch went through**. If
+  every entry fails on its own, the problem is not with the entries (e.g. an API change):
+  all are kept, an error is logged, and the flush backs off as for a transient error. A
+  lone bad entry is therefore dropped once the next scrobble arrives and goes through. A
+  signature error (13) is handled the same way, with an error log, since it can come from
+  one entry's text but is most likely a bug.
