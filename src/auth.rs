@@ -1,19 +1,18 @@
 //! `BIN auth`: the interactive Last.fm desktop login (LFM-10..12), then SYS-13.
 
 use std::io::{self, BufRead, Write};
-use std::path::PathBuf;
 use std::process::{Command, ExitCode, Stdio};
 
 use serde_json::Value;
 
 use crate::keychain::{self, Credentials};
 use crate::lastfm::{Client, Error};
+use crate::paths;
 
 /// auth.getSession errors (LFM-10): not approved yet, expired, invalid.
 const TOKEN_NOT_AUTHORIZED: i64 = 14;
 const TOKEN_EXPIRED: i64 = 15;
 const TOKEN_INVALID: i64 = 4;
-const AGENT_LABEL: &str = "fm.lasting.agent";
 
 pub fn run() -> ExitCode {
     match login() {
@@ -107,16 +106,12 @@ fn explain(e: &Error) -> String {
 
 /// SYS-13: the daemon reads credentials at start, so restart it if it is installed.
 fn restart_agent() {
-    let plist = std::env::var_os("HOME")
-        .map(|home| PathBuf::from(home).join(format!("Library/LaunchAgents/{AGENT_LABEL}.plist")));
-    if !plist.is_some_and(|p| p.exists()) {
+    if !paths::agent_plist().is_ok_and(|p| p.exists()) {
         println!("The background agent is not installed yet; run `lastingfm install`.");
         return;
     }
-    // SAFETY: `getuid` cannot fail.
-    let target = format!("gui/{}/{AGENT_LABEL}", unsafe { libc::getuid() });
     match Command::new("/bin/launchctl")
-        .args(["kickstart", "-k", &target])
+        .args(["kickstart", "-k", &paths::agent_target()])
         .status()
     {
         Ok(s) if s.success() => println!("Restarted the background agent."),

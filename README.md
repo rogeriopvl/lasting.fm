@@ -3,7 +3,22 @@
 A minimal, headless macOS background daemon that scrobbles tracks played in
 **Apple Music** to **Last.fm**. No UI, no app bundle, near-zero idle CPU.
 
-Status: planning / pre-code. Repo is local only (no remote yet).
+Status: working (M0–M5 of [PLAN.md](PLAN.md)). Repo is local only (no remote yet).
+
+## Install
+
+With Homebrew, from a tap holding [packaging/homebrew/lastingfm.rb](packaging/homebrew/lastingfm.rb):
+
+```sh
+brew install --HEAD <user>/tap/lastingfm
+lastingfm auth      # once: log in to Last.fm (needs your own API key and secret)
+lastingfm install   # run in the background, now and at every login
+lastingfm status    # check it
+```
+
+`lastingfm uninstall` removes the background agent; `--purge` also removes the
+credentials, the queue and the logs. From a checkout, `cargo build --release` and run
+`target/release/lastingfm install` instead.
 
 The behaviour spec in [spec/](spec/README.md) is the source of truth; where it differs
 from this README, the spec wins. Work order: [PLAN.md](PLAN.md).

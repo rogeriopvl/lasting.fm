@@ -1,3 +1,4 @@
+mod agent;
 mod auth;
 mod clock;
 mod daemon;
@@ -8,6 +9,7 @@ mod log;
 mod paths;
 mod queue;
 mod scrobble;
+mod status;
 mod submit;
 mod worker;
 
@@ -36,17 +38,19 @@ Options:
 enum Command {
     Run { verbose: bool, dump_events: bool },
     Auth,
+    Install,
+    Uninstall { purge: bool },
+    Status,
     Help,
     Version,
-    NotImplemented(&'static str),
 }
 
 fn parse(args: &[String]) -> Result<Command, String> {
     let Some((cmd, rest)) = args.split_first() else {
         return Err("missing command".into());
     };
-    let no_options = |name: &'static str| match rest.first() {
-        None => Ok(Command::NotImplemented(name)),
+    let no_options = |name: &'static str, command: Command| match rest.first() {
+        None => Ok(command),
         Some(arg) => Err(format!("unexpected argument '{arg}' for '{name}'")),
     };
     match cmd.as_str() {
@@ -70,11 +74,11 @@ fn parse(args: &[String]) -> Result<Command, String> {
             None => Ok(Command::Auth),
             Some(arg) => Err(format!("unexpected argument '{arg}' for 'auth'")),
         },
-        "install" => no_options("install"),
-        "status" => no_options("status"),
+        "install" => no_options("install", Command::Install),
+        "status" => no_options("status", Command::Status),
         "uninstall" => match rest {
-            [] => Ok(Command::NotImplemented("uninstall")),
-            [flag] if flag == "--purge" => Ok(Command::NotImplemented("uninstall")),
+            [] => Ok(Command::Uninstall { purge: false }),
+            [flag] if flag == "--purge" => Ok(Command::Uninstall { purge: true }),
             [arg, ..] => Err(format!("unexpected argument '{arg}' for 'uninstall'")),
         },
         other => Err(format!("unknown command '{other}'")),
@@ -92,6 +96,9 @@ fn main() -> ExitCode {
     };
     match command {
         Command::Auth => auth::run(),
+        Command::Install => agent::install(),
+        Command::Uninstall { purge } => agent::uninstall(purge),
+        Command::Status => status::print(),
         Command::Help => {
             println!("{USAGE}");
             ExitCode::SUCCESS
@@ -99,10 +106,6 @@ fn main() -> ExitCode {
         Command::Version => {
             println!("lastingfm {VERSION}");
             ExitCode::SUCCESS
-        }
-        Command::NotImplemented(name) => {
-            eprintln!("lastingfm: '{name}' is not implemented yet");
-            ExitCode::from(1)
         }
         Command::Run {
             verbose,

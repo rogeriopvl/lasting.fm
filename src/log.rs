@@ -49,19 +49,37 @@ pub fn write(level: Level, args: std::fmt::Arguments<'_>) {
     let _ = std::io::stderr().lock().write_all(line.as_bytes());
 }
 
+/// Local date and minute for people, e.g. `2026-12-17 17:30`.
+pub fn local_minute(unix_secs: u64) -> String {
+    match local_tm(unix_secs as libc::time_t) {
+        Some(tm) => format!(
+            "{:04}-{:02}-{:02} {:02}:{:02}",
+            tm.tm_year + 1900,
+            tm.tm_mon + 1,
+            tm.tm_mday,
+            tm.tm_hour,
+            tm.tm_min
+        ),
+        None => format!("@{unix_secs}"),
+    }
+}
+
+fn local_tm(secs: libc::time_t) -> Option<libc::tm> {
+    // SAFETY: `tm` is plain data; `localtime_r` is the thread-safe variant and only writes
+    // into the struct we pass.
+    unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        (!libc::localtime_r(&secs, &mut tm).is_null()).then_some(tm)
+    }
+}
+
 /// RFC 3339 local time with milliseconds, e.g. `2026-12-17T14:03:05.123+01:00`.
 fn timestamp(now: SystemTime) -> String {
     let since_epoch = now.duration_since(UNIX_EPOCH).unwrap_or_default();
     let secs = since_epoch.as_secs() as libc::time_t;
     let millis = since_epoch.subsec_millis();
-    // SAFETY: `tm` is plain data; `localtime_r` is the thread-safe variant and only writes
-    // into the struct we pass.
-    let tm = unsafe {
-        let mut tm: libc::tm = std::mem::zeroed();
-        if libc::localtime_r(&secs, &mut tm).is_null() {
-            return format!("@{}.{millis:03}", since_epoch.as_secs());
-        }
-        tm
+    let Some(tm) = local_tm(secs) else {
+        return format!("@{}.{millis:03}", since_epoch.as_secs());
     };
     let offset = tm.tm_gmtoff;
     let sign = if offset < 0 { '-' } else { '+' };

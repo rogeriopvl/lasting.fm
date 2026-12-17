@@ -108,6 +108,29 @@ fn load_from(service: &str) -> io::Result<Option<Credentials>> {
     }))
 }
 
+/// The stored username only, without touching the secrets (for `BIN status`).
+pub fn username() -> io::Result<Option<String>> {
+    read(SERVICE, "username")
+}
+
+/// Removes every item; missing ones are fine (`BIN uninstall --purge`).
+pub fn delete_all() -> io::Result<()> {
+    for account in ["api_key", "api_secret", "session_key", "username"] {
+        let status = Command::new(SECURITY)
+            .args(["delete-generic-password", "-s", SERVICE, "-a", account])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()?;
+        if !matches!(status.code(), Some(0) | Some(NOT_FOUND)) {
+            return Err(io::Error::other(format!(
+                "cannot delete the {account} ({status})"
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn read(service: &str, account: &str) -> io::Result<Option<String>> {
     let output = Command::new(SECURITY)
         .args(["find-generic-password", "-s", service, "-a", account, "-w"])

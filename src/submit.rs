@@ -1,9 +1,11 @@
 //! Sending to Last.fm: now-playing, the scrobble queue, error classes and backoff
 //! (spec/lastfm.md §3–5).
 
+use crate::clock;
 use crate::lastfm::{self, Error, MAX_BATCH, Outcome};
 use crate::queue::{Entry, Queue};
 use crate::scrobble::{Mono, Track};
+use crate::status::{LastError, LastScrobble, Status, StatusFile};
 use crate::{debug, error, info, warn};
 
 /// LFM-40
@@ -57,11 +59,13 @@ pub struct Submitter<A: Api> {
     /// The current flush was triggered by a new scrobble (LFM-34): a failure then keeps
     /// any running backoff schedule instead of extending it.
     enqueue_flush: bool,
+    status: StatusFile,
 }
 
 impl<A: Api> Submitter<A> {
-    pub fn new(queue: Queue, api: Option<A>) -> Self {
+    pub fn new(queue: Queue, api: Option<A>, status: StatusFile) -> Self {
         Submitter {
+            status,
             queue,
             api,
             needs_auth: false,
@@ -125,6 +129,13 @@ impl<A: Api> Submitter<A> {
                     for (i, outcome) in outcomes.iter().enumerate() {
                         self.report(i, outcome);
                     }
+                    let newest = outcomes
+                        .iter()
+                        .rposition(|o| *o == Outcome::Accepted)
+                        .map(|i| self.queue.entries()[i].clone());
+                    if let Some(entry) = newest {
+                        self.record_scrobble(&entry);
+                    }
                     // LFM-33: the whole batch leaves the queue, in one write.
                     if let Err(e) = self.queue.remove_front(n) {
                         error!("cannot save the scrobble queue: {e}");
@@ -153,6 +164,10 @@ impl<A: Api> Submitter<A> {
     /// LFM-33: the entry at `index` leaves the queue, accepted or ignored.
     fn accept(&mut self, index: usize, outcome: &Outcome) {
         self.report(index, outcome);
+        if *outcome == Outcome::Accepted {
+            let entry = self.queue.entries()[index].clone();
+            self.record_scrobble(&entry);
+        }
         if let Err(e) = self.queue.remove(index) {
             error!("cannot save the scrobble queue: {e}");
         }
@@ -208,15 +223,28 @@ impl<A: Api> Submitter<A> {
                 "Last.fm rejected each of {n} scrobble(s) on its own; keeping them, as the \
                  problem is not with one scrobble"
             );
+            self.record(|s| {
+                s.last_error = Some(LastError {
+                    message: format!("Last.fm rejected each of {n} queued scrobble(s)"),
+                    time: clock::wall_now() / 1000,
+                })
+            });
             self.back_off(now);
             return false;
         }
         for reason in &rejected {
             let entry = &self.queue.entries()[0];
-            warn!(
-                "dropping scrobble {} - {} @ {}: {reason}",
+            let message = format!(
+                "dropped scrobble {} - {} @ {}: {reason}",
                 entry.artist, entry.track, entry.timestamp
             );
+            warn!("{message}");
+            self.record(|s| {
+                s.last_error = Some(LastError {
+                    message,
+                    time: clock::wall_now() / 1000,
+                })
+            });
             if let Err(e) = self.queue.remove(0) {
                 error!("cannot save the scrobble queue: {e}");
             }
@@ -230,7 +258,16 @@ impl<A: Api> Submitter<A> {
     }
 
     fn failed(&mut self, class: Class, e: &Error, now: Mono) {
-        if class == Class::Auth {
+        let error = LastError {
+            message: e.to_string(),
+            time: clock::wall_now() / 1000,
+        };
+        let auth = class == Class::Auth;
+        self.record(|s| {
+            s.last_error = Some(error);
+            s.needs_auth |= auth;
+        });
+        if auth {
             // LFM-41: stop all calls until re-authenticated (the agent restarts).
             self.needs_auth = true;
             self.retry_at = None;
@@ -242,6 +279,22 @@ impl<A: Api> Submitter<A> {
             self.queue.entries().len()
         );
         self.back_off(now);
+    }
+
+    fn record_scrobble(&mut self, entry: &Entry) {
+        let last = LastScrobble {
+            artist: entry.artist.clone(),
+            track: entry.track.clone(),
+            timestamp: entry.timestamp,
+        };
+        self.record(|s| s.last_scrobble = Some(last));
+    }
+
+    /// SYS-50: status is best effort; a failed write is only logged.
+    fn record(&mut self, change: impl FnOnce(&mut Status)) {
+        if let Err(e) = self.status.update(change) {
+            error!("cannot save the status file: {e}");
+        }
     }
 
     /// LFM-40. A flush triggered by a new scrobble keeps a running schedule (LFM-34).
@@ -336,7 +389,19 @@ mod tests {
             }
         }
         fn submitter(&self) -> Submitter<&Fake> {
-            Submitter::new(Queue::load(self.path.clone()).0, Some(&self.fake))
+            Submitter::new(
+                Queue::load(self.path.clone()).0,
+                Some(&self.fake),
+                self.status_file(),
+            )
+        }
+        fn status_file(&self) -> StatusFile {
+            StatusFile::start(self.path.with_file_name("status.json"), 1).0
+        }
+        fn status(&self) -> Status {
+            Status::read(&self.path.with_file_name("status.json"))
+                .unwrap()
+                .unwrap()
         }
         fn batch_sizes(&self) -> Vec<usize> {
             self.fake.calls.borrow().iter().map(Vec::len).collect()
@@ -357,6 +422,23 @@ mod tests {
     }
 
     #[test]
+    fn status_records_last_scrobble_error_and_needs_auth() {
+        let s = Setup::new("status", vec![offline(), api_err(9)]);
+        let mut sub = queued(&s, 2);
+        let st = s.status();
+        assert!(st.last_error.unwrap().message.contains("offline"));
+        assert_eq!(st.last_scrobble, None);
+        sub.flush(1);
+        assert!(s.status().needs_auth);
+        // A new run with working credentials sends the queue; the newest is recorded.
+        let mut sub = s.submitter();
+        assert!(!s.status().needs_auth);
+        sub.flush(2);
+        let last = s.status().last_scrobble.unwrap();
+        assert_eq!(last.timestamp, entry(2).timestamp);
+    }
+
+    #[test]
     fn ignored_scrobbles_leave_the_queue() {
         let ignored = Outcome::Ignored {
             code: 1,
@@ -366,6 +448,30 @@ mod tests {
         let mut sub = s.submitter();
         sub.enqueue(entry(1), 0);
         assert!(s.on_disk().is_empty());
+        assert_eq!(s.status().last_scrobble, None, "ignored is not scrobbled");
+    }
+
+    #[test]
+    fn isolation_records_the_newest_accepted_and_the_drop() {
+        let s = Setup::new(
+            "status-isolate",
+            vec![
+                offline(),
+                api_err(6),
+                Ok(vec![Outcome::Accepted]),
+                api_err(6),
+            ],
+        );
+        let mut sub = queued(&s, 2);
+        sub.flush(1);
+        let st = s.status();
+        assert_eq!(st.last_scrobble.unwrap().timestamp, entry(1).timestamp);
+        assert!(
+            st.last_error
+                .unwrap()
+                .message
+                .starts_with("dropped scrobble")
+        );
     }
 
     #[test]
@@ -591,7 +697,8 @@ mod tests {
     #[test]
     fn without_credentials_scrobbles_are_only_queued() {
         let path = temp_dir("nocreds").join("queue.json");
-        let mut sub: Submitter<&Fake> = Submitter::new(Queue::load(path.clone()).0, None);
+        let status = StatusFile::start(path.with_file_name("status.json"), 1).0;
+        let mut sub: Submitter<&Fake> = Submitter::new(Queue::load(path.clone()).0, None, status);
         sub.enqueue(entry(1), 0);
         assert_eq!(sub.retry_deadline(), None);
         assert_eq!(Queue::load(path).0.entries(), &[entry(1)]);

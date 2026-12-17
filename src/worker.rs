@@ -10,6 +10,7 @@ use crate::keychain;
 use crate::lastfm::Client;
 use crate::queue::{Entry, Queue};
 use crate::scrobble::{Mono, Output, PlayerEvent, Scrobbler, Track, TrackInfo, Wall};
+use crate::status::StatusFile;
 use crate::submit::Submitter;
 use crate::{debug, error, info, warn};
 
@@ -57,7 +58,12 @@ pub fn run(rx: Receiver<Msg>, data_dir: &Path) {
     if !queue.is_empty() {
         info!("{} queued scrobble(s) from before", queue.entries().len());
     }
-    let mut submitter = Submitter::new(queue, client);
+    let (status, problem) =
+        StatusFile::start(data_dir.join("status.json"), clock::wall_now() / 1000);
+    if let Some(e) = problem {
+        error!("cannot save the status file: {e}");
+    }
+    let mut submitter = Submitter::new(queue, client, status);
     submitter.flush(clock::mono_now()); // LFM-34
 
     let mut machine = Scrobbler::new();
