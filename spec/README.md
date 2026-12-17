@@ -74,5 +74,5 @@ Each must be resolved (and the spec amended) before the milestone that depends o
 | Q-5 | ~~Sleep notification delivered to a headless process?~~ Resolved: yes; Music then sends `Playing` + `Paused` (SYS-44, SCR-35, D-15). | — | — |
 | Q-6 | Does Last.fm ignore an exact duplicate scrobble (same artist/track/timestamp)? | Manual test against the real API. | LFM-35 |
 | Q-7 | ~~Secrets via `security` without argv exposure, no prompts after upgrades?~~ Resolved: `security -i` takes the commands on stdin; reads via `find-generic-password -w` do not prompt, since `security` itself created the items (SYS-11, SYS-12). | — | — |
-| Q-8 | Last.fm API details (error codes, ignored-scrobble codes, max timestamp age, token/session lifetime) were written from memory; the docs refuse automated fetches (HTTP 402 to the tooling, 2026-12-17). Partly confirmed against the live API: the API root, signed form `POST` with `format=json`, JSON error shape, and error 10 for an invalid key (LFM-1, LFM-2). | A person reads the official docs (`last.fm/api`) and amends `lastfm.md`. | LFM-* |
+| Q-8 | ~~Last.fm API details?~~ Resolved: checked against the official docs, pasted in by hand because the site refuses automated fetches; see the status note in `lastfm.md`. The JSON response layout is checked live in M4. | — | — |
 | Q-9 | ~~Executable name~~ Resolved: see D-13. | — | — |

@@ -1,8 +1,9 @@
 # Last.fm: auth, client, offline queue
 
-> **Verification status:** the Last.fm API docs could not be fetched while writing this
-> file. Protocol details below come from prior knowledge and are tagged **[assumed, Q-8]**
-> until checked against `https://www.last.fm/api`.
+> **Verification status:** checked against the official docs (Desktop How-To, Auth Spec,
+> Scrobbling 2.0, and the `auth.getToken`, `auth.getSession`, `track.updateNowPlaying` and
+> `track.scrobble` method pages) on 2026-12-17 (Q-8). Statements tagged **[docs]** come from
+> them. The docs show XML only; the JSON layout of responses is unverified until M4.
 
 ## 1. Protocol basics
 
@@ -10,8 +11,9 @@
   with `format=json`; errors come back as `{"error": <code>, "message": …}`. [verified
   against the live API with `auth.getToken`]
 - **LFM-2** Write methods (`track.updateNowPlaying`, `track.scrobble`) and the auth
-  methods are sent as HTTP `POST` with a form-encoded body. [verified for `auth.getToken`;
-  the rest assumed, Q-8]
+  methods are sent as HTTP `POST` with a UTF-8 form-encoded body, `method` included.
+  [docs; verified live for `auth.getToken`] Whatever the HTTP status, the response body
+  decides the outcome. [docs]
 - **LFM-3** Every request MUST use HTTPS and SHOULD have a request timeout (connect plus
   read) of 15 s, so a dead network never blocks the worker indefinitely.
 - **LFM-4** A `User-Agent` of `lasting.fm/<version>` is sent; it MUST NOT contain
@@ -22,38 +24,44 @@
 - **LFM-5** `api_sig` = lowercase hex `md5` of: all request parameters except `format`
   and `callback` (and `api_sig` itself), sorted by name in byte order, concatenated as
   `name` + `value` with no separators, followed by the shared secret. Strings are UTF-8.
-  [assumed, Q-8]
+  [docs]
 - **LFM-6** Signing MUST be unit-tested, including non-ASCII values (e.g. `æ`) and indexed
-  batch parameters (`artist[0]`, `artist[1]`, …; sorting is plain string sorting, so
-  `artist[10]` sorts before `artist[2]`).
+  batch parameters (`artist[0]`, `artist[1]`, …; names are sorted in ASCII order, so
+  `artist[10]` sorts before `artist[1]` and `artist[2]` [docs]).
 
 ## 2. Authentication (desktop flow)
 
 Run by `BIN auth` (see SYS-20).
 
-- **LFM-10** Steps [assumed, Q-8]:
+- **LFM-10** Steps [docs]:
   1. Prompt for API key and shared secret (secret input hidden).
   2. `auth.getToken` (signed) → `token`.
   3. Open `https://www.last.fm/api/auth/?api_key=<key>&token=<token>` in the default
      browser (`/usr/bin/open`); also print the URL.
   4. Wait for the user to press Enter after approving.
   5. `auth.getSession` with `token` (signed) → `session.key` and `session.name`.
-  6. Store API key, secret and session key in the Keychain (SYS-10); show
+  6. Store API key, secret, session key and username in the Keychain (SYS-10); show
      `Authenticated as <name>`.
+
+  A token is valid for 60 minutes and can be used once [docs]. `auth.getSession` returns
+  14 for a token not approved yet (retry step 5), 15 for an expired token and 4 for an
+  invalid token (both: start again with `BIN auth`). [docs]
 - **LFM-11** On failure at any step, nothing is written to the Keychain, and the error
   is shown in plain language (e.g. "token not approved yet, approve in the browser and
   press Enter again" lets the user retry step 5 without restarting).
-- **LFM-12** Session keys are treated as long-lived; the daemon only re-auths when the
-  API says the session is invalid (LFM-41).
+- **LFM-12** Session keys do not expire; they become invalid only if the user revokes
+  access in their Last.fm settings [docs]. The daemon only asks for re-auth when the API
+  says so (LFM-41).
 
 ## 3. Now playing
 
 - **LFM-20** On each `NowPlaying(track)` output, call `track.updateNowPlaying` with
   `artist`, `track`, `album`, `duration` (seconds, rounded down), `api_key`, `sk`,
-  `api_sig`.
+  `api_sig`. [docs]
 - **LFM-21** *Withdrawn:* Music provides no album artist (Q-2), so `albumArtist` is never
   sent.
-- **LFM-22** Now-playing is **best effort**: sent once, never retried, never queued.
+- **LFM-22** Now-playing is **best effort**: sent once, never retried (as the docs
+  require), never queued.
   Failures are logged at debug level. It is skipped while there are no credentials.
 
 ## 4. Scrobbling and the offline queue
@@ -68,28 +76,37 @@ Every scrobble goes through a persistent queue (write-ahead), even when online.
   `rename`.
 - **LFM-32** Flushing sends entries oldest first in batches of **at most 50** via
   `track.scrobble` (indexed parameters `artist[i]`, `track[i]`, `timestamp[i]`,
-  `album[i]`, `duration[i]`). [assumed, Q-8]
+  `album[i]`, `duration[i]`, with `0 <= i <= 49`). `timestamp` is when the track started,
+  in UTC unix seconds. `chosenByUser` is not sent (it defaults to 1). [docs]
 - **LFM-33** After a successful response, every entry of that batch is removed from the
   queue, **whether accepted or ignored**. Each ignored scrobble is logged at warn level
-  with its reason. Ignored entries are never retried.
+  with its reason. Ignored entries are never retried. Ignored codes [docs]: 1 artist
+  filtered, 2 track filtered, 3 timestamp too old, 4 timestamp too new, 5 daily scrobble
+  limit exceeded; more may be added, so unknown codes are logged as such.
 - **LFM-34** Flush triggers: right after an enqueue; at daemon start if the queue is not
   empty; on the retry timer (LFM-40).
 - **LFM-35** A lost response can cause a retry of an already-recorded batch. v1 accepts
   this; Q-6 determines whether Last.fm itself drops exact duplicates.
-- **LFM-36** Entries older than Last.fm's acceptance window (believed to be 14 days)
-  MUST be dropped at flush time with a warn log. [assumed, Q-8]
+- **LFM-36** *Withdrawn:* the docs give no age limit; Last.fm ignores entries that are too
+  old (ignored code 3), which LFM-33 already handles.
 - **LFM-37** Without credentials the daemon still queues scrobbles; it flushes once
   credentials become available (SYS-13).
 
 ## 5. Errors and retry
 
-Error classes (codes [assumed, Q-8]):
+Error classes:
 
 | Class | Examples | Behaviour |
 |-------|----------|-----------|
-| Transient | network error, timeout, HTTP 5xx, API 11 (service offline), 16 (temporarily unavailable), 29 (rate limit) | keep queue; retry with backoff |
+| Transient | network error, timeout, a response without a JSON body, API 8 (operation failed), 11 (service offline), 16 (temporarily unavailable), 29 (rate limit) | keep queue; retry with backoff |
 | Auth | API 4 (auth failed), 9 (invalid session), 10 (invalid API key), 26 (suspended key) | keep queue; stop sending; mark `needs_auth` |
-| Permanent request error | other API errors on a batch (e.g. 6 invalid parameters, 13 invalid signature) | see LFM-42 |
+| Permanent request error | any other API error on a batch (e.g. 6 invalid parameters, 13 invalid signature) | see LFM-42 |
+
+- **LFM-43** The docs name only 11 and 16 as retryable and only 9 as needing re-auth, and
+  call every other code a malformed request [docs]. This spec deliberately treats 8 and 29
+  as transient and 4, 10 and 26 as auth errors: they are not about one entry, and treating
+  them as permanent would make LFM-42 drop the whole queue. The cost is that an entry that
+  always gets 8 stalls the queue (with capped backoff) instead of being dropped.
 
 - **LFM-40** Transient failures retry with exponential backoff: 30 s, doubling, capped
   at 1 h, reset after a success. The retry deadline is folded into the worker's single
