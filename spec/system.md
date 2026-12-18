@@ -88,7 +88,7 @@ Hand-rolled or minimal argument parsing (no heavy CLI framework, SYS-62).
 - **SYS-42** Single instance: `run` takes an exclusive `flock` on the lock file; if the
   lock is held, it exits with code 1 and "already running". This prevents a manual `run`
   next to the agent from double-scrobbling. Exception: when started by the agent
-  (`XPC_SERVICE_NAME` = the label [unverified]; setting it by hand outside launchd makes macOS abort any process, so it is checked only under the real agent), it logs once and waits for the lock
+  (`XPC_SERVICE_NAME` = the label [verified 2026-12-18: one "waiting" log line, no restarts]; setting it by hand outside launchd makes macOS abort any process, so it is checked only under the real agent), it logs once and waits for the lock
   instead, so `KeepAlive` does not restart it every 10 s while a terminal `run` is up.
   Others (e.g. `status`) probe the lock with a shared, non-blocking `flock`.
 - **SYS-43** Observe `com.apple.Music.playerInfo` on
