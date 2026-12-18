@@ -161,7 +161,7 @@ Contributions are welcome: please open an issue to discuss larger changes first.
 
 ## License
 
-Not chosen yet.
+[MIT](LICENSE)
 
 ---
 

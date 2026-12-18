@@ -8,6 +8,7 @@
 class Lastingfm < Formula
   desc "Lightweight Last.fm scrobbler daemon for Apple Music"
   homepage "https://github.com/rogeriopvl/lasting.fm"
+  license "MIT"
   head "https://github.com/rogeriopvl/lasting.fm.git", branch: "main"
 
   depends_on "rust" => :build
