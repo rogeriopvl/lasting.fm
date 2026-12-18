@@ -1,127 +1,168 @@
 # lasting.fm
 
-A minimal, headless macOS background daemon that scrobbles tracks played in
-**Apple Music** to **Last.fm**. No UI, no app bundle, near-zero idle CPU.
+A tiny, headless Last.fm scrobbler for **Apple Music** on macOS.
 
-Status: working (M0–M5 of [PLAN.md](PLAN.md)). Repo is local only (no remote yet).
+## Why
 
-## Install
+The official Last.fm desktop app for the Mac is still built for Intel processors
+only. On Apple Silicon Macs it runs through Rosetta 2, and Apple has announced that
+macOS 27 is the last release with full Rosetta support: from macOS 28, only a
+limited subset remains, for older games. Unless Last.fm ships a native version, the
+official app will stop working.
 
-With Homebrew, from a tap holding [packaging/homebrew/lastingfm.rb](packaging/homebrew/lastingfm.rb):
+The other scrobblers out there do a lot more (charts, stats, support for many
+players), and that comes at a cost in memory and CPU for something that sits in the
+background all day.
+
+lasting.fm does one thing: it makes sure the tracks you play in Apple Music are
+scrobbled to Last.fm, with the smallest memory and CPU footprint it can. No window,
+no Dock icon, no menu bar item, and nothing at all happening when nothing is
+playing.
+
+## Features
+
+- **Event-driven:** reacts to Apple Music's own notifications, no polling. Idle means
+  0% CPU and no wake-ups.
+- **Small:** one ~1 MB binary, about 2–6 MB of memory.
+- **Reliable:** every scrobble is saved to disk before it is sent. Offline or Last.fm
+  down? Scrobbles wait in a queue and go out when the connection is back.
+- **No extra permissions:** no Automation or Accessibility prompts.
+- **Private:** credentials live in the macOS Keychain; nothing is sent anywhere but
+  Last.fm.
+
+## Requirements
+
+- macOS with the Music app (developed and tested on macOS 27, Apple Silicon)
+- A Last.fm account, and your own **Last.fm API key and shared secret**: create
+  them at <https://www.last.fm/api/account/create> (Last.fm may require a Pro
+  subscription for this)
+
+## Installation
+
+### Homebrew
 
 ```sh
-brew install --HEAD <user>/tap/lastingfm
-lastingfm auth      # once: log in to Last.fm (needs your own API key and secret)
-lastingfm install   # run in the background, now and at every login
-lastingfm status    # check it
+brew tap rogeriopvl/tap
+brew install --HEAD lastingfm
 ```
 
-`lastingfm uninstall` removes the background agent; `--purge` also removes the
-credentials, the queue and the logs. From a checkout, `cargo build --release` and run
-`target/release/lastingfm install` instead.
+### From source
 
-The behaviour spec in [spec/](spec/README.md) is the source of truth; where it differs
-from this README, the spec wins. Work order: [PLAN.md](PLAN.md).
+With a Rust toolchain ([rustup](https://rustup.rs)):
 
-## Goals
-
-- Single small binary, written in **Rust**.
-- Event-driven (no polling): idle = 0% CPU.
-- Runs at login via a user LaunchAgent; no Dock icon, no menu bar item.
-- Reliable: never lose a scrobble (offline queue + retry), never double-scrobble.
-
-## How we read what Apple Music is playing (verified)
-
-Apple Music posts the distributed notification **`com.apple.Music.playerInfo`**
-on every play / pause / stop / track change. Observed via
-`NSDistributedNotificationCenter` — **no Automation/TCC permission needed**.
-
-Verified on macOS 27.3 (Dec 2026) with throwaway probes in both Rust
-(`objc2` + `objc2-foundation` + `block2`) and Go (cgo + inline Obj-C). Both
-received every event. Rust was chosen: pure Rust, no cgo, smaller/leaner binary.
-
-Fields confirmed in `userInfo` (7 keys observed per event; dump all keys early on to
-see the full set, e.g. whether a `PersistentID` is present):
-
-| Key            | Example                       |
-|----------------|-------------------------------|
-| `Name`         | `Naa Skrider Natten Sort`     |
-| `Artist`       | `Djevel`                      |
-| `Album`        | `Naa skrider natten sort`     |
-| `Player State` | `Playing` / `Paused` / `Stopped` |
-| `Total Time`   | `662000` (milliseconds)       |
-
-UTF-8 (e.g. `æ`) comes through fine.
-
-### Observed behaviour / quirks
-
-- Pause then resume emits a second `Playing` event for the **same** track —
-  must not be treated as a new play.
-- The notification has **no playback position**. Listened time must be tracked
-  locally: accumulate wall-clock time while `Playing`, freeze on `Paused`/`Stopped`.
-- Requires a running Cocoa run loop on the main thread (`NSRunLoop::run`).
-
-### Rejected alternatives
-
-- **AppleScript / ScriptingBridge polling** — works, gives player position, but
-  needs Automation permission and polling. Keep only as a fallback if a field is
-  missing from the notification.
-- **MediaRemote private framework** — entitlement-gated since macOS 15.4. Not viable.
-
-### Minimal Rust observer (from the probe)
-
-```toml
-objc2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["NSDistributedNotificationCenter","NSNotification","NSRunLoop","NSString","NSDictionary","NSOperation","block2"] }
-block2 = "0.6"
+```sh
+git clone https://github.com/rogeriopvl/lasting.fm.git
+cd lasting.fm
+cargo build --release
+# the binary is target/release/lastingfm
 ```
 
-```rust
-let center = NSDistributedNotificationCenter::defaultCenter();
-let name = NSString::from_str("com.apple.Music.playerInfo");
-let block = RcBlock::new(|n: NonNull<NSNotification>| {
-    let info = unsafe { n.as_ref() }.userInfo(); // NSDictionary<NSString, AnyObject>
-    // extract Name / Artist / Album / Player State / Total Time
-});
-let _obs = unsafe { center.addObserverForName_object_queue_usingBlock(Some(&name), None, None, &block) };
-NSRunLoop::currentRunLoop().run();
+## Getting started
+
+```sh
+lastingfm auth      # log in to Last.fm, once
+lastingfm install   # start in the background, now and at every login
+lastingfm status    # check that it is working
 ```
 
-Note: `{:?}` on the dictionary only prints object pointers — read values via
-`objectForKey` and convert `NSString` / `NSNumber` explicitly.
+`auth` asks for your API key and secret, opens Last.fm in your browser to approve
+access, and stores everything in the Keychain. Then play something in Apple Music:
+it shows up as *now playing* on your profile and is scrobbled halfway through.
 
-## Last.fm scrobbling rules
+> Running another scrobbler (such as the official Last.fm app) at the same time will
+> scrobble every track twice. Quit it and remove it from your login items.
 
-- Track must be **longer than 30 s**.
-- Scrobble once played for **half its duration or 4 minutes**, whichever is first.
-- Send `track.updateNowPlaying` when a track starts playing.
-- `track.scrobble` accepts batches of up to **50**; timestamp = when playback started (UTC unix).
-- API calls are signed: `api_sig = md5(sorted key+value pairs concatenated + secret)`.
-- Auth: API key + shared secret (from a Last.fm API account) → one-time
-  desktop/mobile auth flow → long-lived **session key**.
+## Usage
 
-## Planned architecture
+| Command | What it does |
+|---|---|
+| `lastingfm auth` | Log in to Last.fm and store the credentials in the Keychain |
+| `lastingfm install` | Install and start the background agent (also at login) |
+| `lastingfm status` | Show whether it runs, the account, the queue, the last scrobble and the last error |
+| `lastingfm uninstall` | Stop and remove the background agent |
+| `lastingfm uninstall --purge` | Also delete the credentials, the queue and the logs (asks first) |
+| `lastingfm run [-v]` | Run in the foreground, e.g. to watch what it does (`-v` for debug logs) |
 
-1. **Listener** — `com.apple.Music.playerInfo` observer on the main run loop; turns
-   notifications into typed `PlayerEvent`s and sends them over a channel.
-2. **Scrobble state machine** — pure, unit-testable logic (no macOS deps): current
-   track identity, accumulated play time, threshold check, dedupe of pause/resume,
-   "scrobbled already" flag per play.
-3. **Last.fm client** — signing, `updateNowPlaying`, batched `scrobble`
-   (e.g. `ureq`/`reqwest` + `md5`).
-4. **Offline queue** — persist failed scrobbles (JSON in
-   `~/Library/Application Support/lasting.fm/`), retry with backoff / on next success.
-5. **Secrets** — session key (and API secret) stored in the macOS Keychain.
-6. **CLI** (one binary, subcommands):
-   - `lasting.fm run` — the daemon
-   - `lasting.fm auth` — one-time Last.fm login, stores session key
-   - `lasting.fm install` / `uninstall` — write/remove the LaunchAgent plist
-     (`~/Library/LaunchAgents/`, `RunAtLoad` + `KeepAlive`)
-7. **Logging** — unified log (`os_log`) or stderr captured by launchd.
+Example:
 
-## Suggested first steps
+```text
+$ lastingfm status
+daemon:        running, agent installed
+auth:          authenticated as rj
+queue:         empty
+last scrobble: Djevel - Afgrundsferd (played 2026-12-18 13:22)
+```
 
-1. `cargo init`; port the probe and **log every key** in the notification `userInfo`.
-2. Implement and unit-test the scrobble state machine.
-3. Last.fm auth + client, then wire everything together.
-4. Offline queue, LaunchAgent install, polish.
+After upgrading with Homebrew, run `lastingfm install` again so the background agent
+restarts with the new version. Don't use `brew services` with lastingfm: `install`
+manages its own agent.
+
+## When does a track scrobble?
+
+lasting.fm follows Last.fm's rules:
+
+- The track must be **longer than 30 seconds**.
+- It scrobbles once you have listened to **half of it, or 4 minutes**, whichever
+  comes first. Only time actually played counts; seeking ahead doesn't.
+- The scrobble's time is when you **started** the track.
+
+And a few rules of its own:
+
+- **Pausing** keeps the play going for up to 10 minutes; resume later and it counts
+  as a new play.
+- **Repeat one** scrobbles every time round.
+- **Sleeping the Mac** ends the current play, so a track left playing overnight
+  doesn't scrobble in the morning.
+- **Radio stations** and other items without artist or duration information are
+  skipped.
+
+## How it works
+
+Apple Music announces every play, pause, stop and track change to the system.
+lasting.fm listens for those announcements and keeps track of how long each track
+has really been playing. When a track reaches the scrobble point, it is saved to a
+queue on disk and sent to Last.fm.
+
+If Last.fm can't be reached, lasting.fm tries again later, waiting from 30 seconds
+up to an hour between attempts. Anything played while offline is sent once the
+connection is back.
+
+### Files
+
+| What | Where |
+|---|---|
+| Credentials | macOS Keychain, service `lasting.fm` |
+| Queue and status | `~/Library/Application Support/lasting.fm/` |
+| Log | `~/Library/Logs/lasting.fm/lasting.fm.log` |
+| Background agent | `~/Library/LaunchAgents/fm.lasting.agent.plist` |
+
+## Troubleshooting
+
+- **Nothing is scrobbled:** run `lastingfm status`. If it says *needs re-auth*, run
+  `lastingfm auth` again. For details, look at the log, or stop the agent and run
+  `lastingfm run -v` to watch events as they arrive.
+- **Every track appears twice:** another scrobbler is running; see above.
+- **"already running":** only one lastingfm runs at a time. The background agent is
+  probably up already, which is what you want.
+
+## Development
+
+```sh
+cargo test                                    # unit tests
+cargo clippy --all-targets -- -D warnings     # lints
+cargo run -- run -v                           # run in the foreground with debug logs
+```
+
+The behaviour is specified in [`spec/`](spec/README.md): scrobbling rules, the Last.fm
+integration and the system side, each requirement with an ID referenced from the code
+and tests. Read it before changing behaviour, and update it with the change.
+
+Contributions are welcome: please open an issue to discuss larger changes first.
+
+## License
+
+Not chosen yet.
+
+---
+
+lasting.fm is not affiliated with Last.fm or Apple.

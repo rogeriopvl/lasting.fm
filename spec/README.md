@@ -18,7 +18,7 @@ spec; if they disagree, either the code is wrong or the spec gets amended first.
 - Every requirement must be verifiable: by a unit test, an integration test, or a
   documented manual check.
 - Statements are tagged when they rest on something not yet confirmed:
-  - **[verified]**: observed on a real system (see main README).
+  - **[verified]**: observed on a real system (probe results in [scrobbling.md](scrobbling.md)).
   - **[assumed]**: believed true, must be confirmed; linked to an open question.
 - `BIN` denotes the executable name: **`lastingfm`** (D-13), the same as the Cargo package and Homebrew formula.
 
@@ -58,8 +58,6 @@ and inspect it.
 | D-13 | Executable, Cargo package and Homebrew formula are all `lastingfm`. | Cargo rejects `.` in names; one name everywhere is consistent. `lastingfm` was free on crates.io and in Homebrew (checked 2026-12-17). |
 | D-14 | Track identity is `artist` + `name` + `album`; duration is excluded and updated in place. | Music corrects `Total Time` during a play; including it would drop the play and lose the scrobble. [verified] |
 | D-15 | System wake **also** cancels the current play. | Music sends `Playing` + `Paused` just after the sleep notification, leaving a stale play that could resume with a pre-sleep timestamp. |
-
-Note: the main README's "freeze on `Paused`/`Stopped`" predates D-2; this spec supersedes it.
 
 ## Open questions
 
