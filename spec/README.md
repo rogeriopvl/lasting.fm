@@ -9,6 +9,7 @@ spec; if they disagree, either the code is wrong or the spec gets amended first.
 | [scrobbling.md](scrobbling.md) | Input events, track eligibility, the scrobble state machine (pure core) |
 | [lastfm.md](lastfm.md) | Last.fm auth, signing, now-playing, scrobbling, offline queue |
 | [system.md](system.md) | CLI, secrets, LaunchAgent, process model, status, logging, footprint |
+| [plan.md](plan.md) | Milestones the project was built in, each with its "done when" checks |
 
 ## Conventions
 

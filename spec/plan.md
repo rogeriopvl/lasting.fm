@@ -1,7 +1,7 @@
 # Plan
 
 Milestones in order. Each one names the spec requirements it implements and is done
-only when its checks pass. Behaviour is defined in [spec/](spec/README.md); this
+only when its checks pass. Behaviour is defined in [the spec](README.md); this
 file only sequences the work.
 
 ## M0 — Skeleton and event dump (resolves Q-1..Q-5)
