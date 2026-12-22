@@ -106,6 +106,9 @@ Played time only grows while in the `Playing` state.
 - **SCR-21** A play produces **at most one** scrobble.
 - **SCR-22** A play produces a `Scrobble` the moment `played >= threshold(track)`,
   driven by a deadline (§6), not by the next event.
+- **SCR-23** The state machine also reports whether the current play (playing or paused)
+  has already scrobbled. The scrobble is not sent while that is true (LFM-39), so that
+  Last.fm does not list a track as played while still showing it as playing.
 
 ## 5. States and transitions
 
@@ -213,3 +216,4 @@ Track `A`: 300 s (threshold 150 s). Track `B`: 600 s (threshold 240 s). Track `S
 | T-22 | Playing A since 0 | `Playing` with only `Name` (radio station) at 50 | A discarded; Idle; no output |
 | T-23 | Playing A since 0 | `Sleep` at 100, `Playing(A)` at 100.6, `Paused(A)` at 100.6, `Wake` at 200 | `NowPlaying(A)` at 100.6; Idle after `Wake`; no scrobble; later `Playing(A)` → new play |
 | T-24 | Playing A since 0 | `Paused(A)` at 100, `Playing(A)` at 100.004 (opposite-state pair on resume) | play kept; `NowPlaying(A)` on resume; scrobble at 150.004 |
+| T-25 | Playing A since 0, scrobbled at 150 | duplicate `Playing(A)`, pause and resume; then a new track, `Stopped`, `MusicQuit`, `Sleep`, a loop or pause expiry | still in a scrobbled play after the first group (SCR-23); no longer after any of the second |

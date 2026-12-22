@@ -67,7 +67,8 @@ lastingfm status    # check that it is working
 
 `auth` asks for your API key and secret, opens Last.fm in your browser to approve
 access, and stores everything in the Keychain. Then play something in Apple Music:
-it shows up as *now playing* on your profile and is scrobbled halfway through.
+it shows up as *now playing* on your profile. Once you have played half of it (or 4
+minutes), it counts as a scrobble, which appears on your profile when the track ends.
 
 > Running another scrobbler (such as the official Last.fm app) at the same time will
 > scrobble every track twice. Quit it and remove it from your login items.
@@ -121,7 +122,9 @@ And a few rules of its own:
 Apple Music announces every play, pause, stop and track change to the system.
 lasting.fm listens for those announcements and keeps track of how long each track
 has really been playing. When a track reaches the scrobble point, it is saved to a
-queue on disk and sent to Last.fm.
+queue on disk, and sent to Last.fm when the track ends. (Sent earlier, your profile
+would show it as played and still playing, as if you were on your second listen.) Until
+then, `lastingfm status` counts it as waiting.
 
 If Last.fm can't be reached, lasting.fm tries again later, waiting from 30 seconds
 up to an hour between attempts. Anything played while offline is sent once the

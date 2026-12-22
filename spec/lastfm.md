@@ -90,7 +90,7 @@ Every scrobble goes through a persistent queue (write-ahead), even when online.
   error is treated as transient, so entries are never removed without proof. If the
   results cannot be matched one-to-one to the batch, the answer is logged at warn level
   and every entry counts as accepted.
-- **LFM-34** Flush triggers: right after an enqueue (even during a backoff, so a restored
+- **LFM-34** Flush triggers: right after an enqueue or a release (LFM-39) (even during a backoff, so a restored
   connection is noticed with the next track; such an attempt never pushes the backoff
   schedule later); at daemon start if the queue is not empty; on the retry timer
   (LFM-40).
@@ -104,6 +104,12 @@ Every scrobble goes through a persistent queue (write-ahead), even when online.
   `queue.json.corrupt-<unix time>` (never deleted), an error is logged, and the daemon
   starts with an empty queue. If the file cannot be read or moved aside, it is never
   written over: the queue lives in memory only until the daemon restarts (error log).
+- **LFM-39** A new entry is saved at once (LFM-30) but **held**, not sent, until its play
+  ends (SCR-23): next track, stop, quit, sleep, loop or pause expiry. Otherwise Last.fm
+  lists the track as played while still showing it as playing, as if it were on its second
+  play. Older entries are still sent and retried meanwhile, and a held entry causes no
+  wake-ups. On a track change the new `updateNowPlaying` goes out before the held entry.
+  Nothing is held across a restart: the start flush sends everything.
 
 ## 5. Errors and retry
 

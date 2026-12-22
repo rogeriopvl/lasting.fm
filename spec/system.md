@@ -122,7 +122,8 @@ Hand-rolled or minimal argument parsing (no heavy CLI framework, SYS-62).
     exists)
   - auth: `authenticated as <username>` / not authenticated / needs re-auth
     (`needs_auth`)
-  - queue: number of pending scrobbles and the age of the oldest
+  - queue: number of pending scrobbles, including one held until its play ends
+    (LFM-39), and the age of the oldest
   - last scrobble, and last error, if any
 
 ## 7. Logging

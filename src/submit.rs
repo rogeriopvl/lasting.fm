@@ -59,6 +59,9 @@ pub struct Submitter<A: Api> {
     /// The current flush was triggered by a new scrobble (LFM-34): a failure then keeps
     /// any running backoff schedule instead of extending it.
     enqueue_flush: bool,
+    /// The newest entry belongs to the play still in progress: saved, but not sent until
+    /// `release` (LFM-39).
+    holding: bool,
     status: StatusFile,
 }
 
@@ -72,6 +75,7 @@ impl<A: Api> Submitter<A> {
             backoff_ms: BACKOFF_START_MS,
             retry_at: None,
             enqueue_flush: false,
+            holding: false,
         }
     }
 
@@ -85,20 +89,38 @@ impl<A: Api> Submitter<A> {
         }
     }
 
-    /// LFM-30: persisted before any network attempt; then flushed (LFM-34).
+    /// LFM-30: persisted at once, but held until its play ends (LFM-39). Everything queued
+    /// before it is flushed (LFM-34), including an entry held until now.
     pub fn enqueue(&mut self, entry: Entry, now: Mono) {
         if let Err(e) = self.queue.push(entry) {
             // Kept in memory; the next successful write saves it too.
             error!("cannot save the scrobble queue: {e}");
         }
+        self.holding = true;
+        self.flush_new(now);
+    }
+
+    /// LFM-39: the play of the held entry, if any, has ended; sends it.
+    pub fn release(&mut self, now: Mono) {
+        if std::mem::take(&mut self.holding) {
+            self.flush_new(now);
+        }
+    }
+
+    fn flush_new(&mut self, now: Mono) {
         self.enqueue_flush = true;
         self.flush(now);
         self.enqueue_flush = false;
     }
 
+    /// How many entries, from the front, may be sent now: all but a held one.
+    fn sendable(&self) -> usize {
+        self.queue.entries().len() - usize::from(self.holding)
+    }
+
     /// When the worker must wake up to retry, if ever (SYS-41).
     pub fn retry_deadline(&self) -> Option<Mono> {
-        if self.can_send() && !self.queue.is_empty() {
+        if self.can_send() && self.sendable() > 0 {
             self.retry_at
         } else {
             None
@@ -116,14 +138,14 @@ impl<A: Api> Submitter<A> {
         self.api.is_some() && !self.needs_auth
     }
 
-    /// Sends queued entries oldest first, in batches of at most 50, until the queue is
-    /// empty or a call fails.
+    /// Sends queued entries oldest first, in batches of at most 50, until none but a
+    /// held one is left or a call fails.
     pub fn flush(&mut self, now: Mono) {
         if !self.can_send() {
             return;
         }
-        while !self.queue.is_empty() {
-            let n = self.queue.entries().len().min(MAX_BATCH);
+        while self.sendable() > 0 {
+            let n = self.sendable().min(MAX_BATCH);
             match self.send(0, n) {
                 Ok(outcomes) => {
                     for (i, outcome) in outcomes.iter().enumerate() {
@@ -369,6 +391,14 @@ mod tests {
         Err(Error::Transport("offline".into()))
     }
 
+    impl<A: Api> Submitter<A> {
+        /// A scrobble whose play ends right away.
+        fn enqueue_ended(&mut self, entry: Entry, now: Mono) {
+            self.enqueue(entry, now);
+            self.release(now);
+        }
+    }
+
     struct Setup {
         fake: Fake,
         path: PathBuf,
@@ -415,10 +445,74 @@ mod tests {
     fn enqueue_persists_before_sending_then_empties_the_queue() {
         let s = Setup::new("wal", vec![]);
         let mut sub = s.submitter();
-        sub.enqueue(entry(1), 0);
+        sub.enqueue_ended(entry(1), 0);
         assert_eq!(*s.fake.on_disk_at_call.borrow(), vec![vec![entry(1)]]);
         assert!(s.on_disk().is_empty());
         assert_eq!(sub.retry_deadline(), None);
+    }
+
+    #[test]
+    fn scrobble_is_saved_but_held_until_released() {
+        let s = Setup::new("held", vec![]);
+        let mut sub = s.submitter();
+        sub.enqueue(entry(1), 0);
+        sub.flush(1);
+        assert!(s.batch_sizes().is_empty());
+        assert_eq!(s.on_disk(), vec![entry(1)]);
+        assert_eq!(sub.retry_deadline(), None, "no wake-ups for a held entry");
+        sub.release(2);
+        assert_eq!(sent(&s), vec![vec![1]]);
+        assert!(s.on_disk().is_empty());
+        sub.release(3);
+        assert_eq!(s.batch_sizes(), vec![1], "nothing left to release");
+    }
+
+    #[test]
+    fn backlog_is_sent_while_the_newest_is_held() {
+        let s = Setup::new("held-backlog", vec![offline(), offline()]);
+        let mut sub = s.submitter();
+        sub.enqueue_ended(entry(1), 0);
+        sub.enqueue(entry(2), 10_000);
+        assert_eq!(sub.retry_deadline(), Some(30_000));
+        sub.on_timer(30_000);
+        assert_eq!(sent(&s), vec![vec![1], vec![1], vec![1]]);
+        assert_eq!(s.on_disk(), vec![entry(2)]);
+        assert_eq!(sub.retry_deadline(), None);
+    }
+
+    #[test]
+    fn isolation_leaves_the_held_entry_alone() {
+        let s = Setup::new(
+            "held-isolate",
+            vec![
+                offline(),
+                api_err(6),
+                api_err(6),
+                Ok(vec![Outcome::Accepted]),
+            ],
+        );
+        let mut sub = queued(&s, 2);
+        sub.enqueue(entry(3), 1);
+        assert_eq!(sent(&s), vec![vec![1], vec![1, 2], vec![1], vec![2]]);
+        assert_eq!(s.on_disk(), vec![entry(3)]);
+    }
+
+    #[test]
+    fn a_new_scrobble_releases_the_one_held_before() {
+        let s = Setup::new("held-next", vec![]);
+        let mut sub = s.submitter();
+        sub.enqueue(entry(1), 0);
+        sub.enqueue(entry(2), 1);
+        assert_eq!(sent(&s), vec![vec![1]]);
+        assert_eq!(s.on_disk(), vec![entry(2)]);
+    }
+
+    #[test]
+    fn held_scrobble_is_sent_after_a_restart() {
+        let s = Setup::new("held-restart", vec![]);
+        s.submitter().enqueue(entry(1), 0);
+        s.submitter().flush(0);
+        assert_eq!(sent(&s), vec![vec![1]]);
     }
 
     #[test]
@@ -446,7 +540,7 @@ mod tests {
         };
         let s = Setup::new("ignored", vec![Ok(vec![ignored])]);
         let mut sub = s.submitter();
-        sub.enqueue(entry(1), 0);
+        sub.enqueue_ended(entry(1), 0);
         assert!(s.on_disk().is_empty());
         assert_eq!(s.status().last_scrobble, None, "ignored is not scrobbled");
     }
@@ -478,7 +572,7 @@ mod tests {
     fn flushes_oldest_first_in_batches_of_fifty() {
         let s = Setup::new("batches", vec![offline()]);
         let mut sub = s.submitter();
-        sub.enqueue(entry(0), 0); // fails: queue kept
+        sub.enqueue_ended(entry(0), 0); // fails: queue kept
         for n in 1..120 {
             sub.queue.push(entry(n)).unwrap();
         }
@@ -511,7 +605,7 @@ mod tests {
             vec![offline(), api_err(16), api_err(29), api_err(8), api_err(11)],
         );
         let mut sub = s.submitter();
-        sub.enqueue(entry(1), 0);
+        sub.enqueue_ended(entry(1), 0);
         assert_eq!(sub.retry_deadline(), Some(30_000));
         sub.on_timer(29_999);
         assert_eq!(s.batch_sizes().len(), 1, "not due yet");
@@ -535,7 +629,7 @@ mod tests {
     fn backoff_is_capped_at_one_hour() {
         let s = Setup::new("cap", (0..10).map(|_| offline()).collect());
         let mut sub = s.submitter();
-        sub.enqueue(entry(1), 0);
+        sub.enqueue_ended(entry(1), 0);
         let mut now = 0;
         for _ in 0..9 {
             now = sub.retry_deadline().unwrap();
@@ -549,8 +643,8 @@ mod tests {
         for code in [4, 9, 10, 26] {
             let s = Setup::new(&format!("auth{code}"), vec![api_err(code)]);
             let mut sub = s.submitter();
-            sub.enqueue(entry(1), 0);
-            sub.enqueue(entry(2), 1);
+            sub.enqueue_ended(entry(1), 0);
+            sub.enqueue_ended(entry(2), 1);
             sub.flush(2);
             sub.now_playing(&Track {
                 name: "n".into(),
@@ -568,7 +662,7 @@ mod tests {
     /// Queue entries 1..=n with the first send failing (so nothing is sent yet).
     fn queued(s: &Setup, n: u64) -> Submitter<&Fake> {
         let mut sub = s.submitter();
-        sub.enqueue(entry(1), 0);
+        sub.enqueue_ended(entry(1), 0);
         for i in 2..=n {
             sub.queue.push(entry(i)).unwrap();
         }
@@ -674,20 +768,21 @@ mod tests {
     fn signature_error_on_a_lone_entry_keeps_it() {
         let s = Setup::new("signature-lone", vec![api_err(13), api_err(13)]);
         let mut sub = s.submitter();
-        sub.enqueue(entry(1), 0);
+        sub.enqueue_ended(entry(1), 0);
         assert_eq!(s.on_disk(), vec![entry(1)]);
         assert_eq!(sub.retry_deadline(), Some(30_000));
     }
 
     #[test]
     fn new_scrobbles_during_backoff_do_not_extend_it() {
-        let s = Setup::new("enqueue-backoff", vec![offline(), offline(), offline()]);
+        let s = Setup::new("enqueue-backoff", (0..5).map(|_| offline()).collect());
         let mut sub = s.submitter();
-        sub.enqueue(entry(1), 0);
+        sub.enqueue_ended(entry(1), 0);
         assert_eq!(sub.retry_deadline(), Some(30_000));
-        sub.enqueue(entry(2), 10_000); // tried, failed, schedule kept
-        sub.enqueue(entry(3), 20_000);
-        assert_eq!(s.batch_sizes(), vec![1, 2, 3]);
+        sub.enqueue_ended(entry(2), 10_000); // tried, failed, schedule kept
+        sub.enqueue_ended(entry(3), 20_000);
+        // Each new scrobble tries the backlog, then everything once its play ends.
+        assert_eq!(s.batch_sizes(), vec![1, 1, 2, 2, 3]);
         assert_eq!(sub.retry_deadline(), Some(30_000));
         // The timer retry then succeeds (unscripted call).
         sub.on_timer(30_000);
@@ -699,7 +794,7 @@ mod tests {
         let path = temp_dir("nocreds").join("queue.json");
         let status = StatusFile::start(path.with_file_name("status.json"), 1).0;
         let mut sub: Submitter<&Fake> = Submitter::new(Queue::load(path.clone()).0, None, status);
-        sub.enqueue(entry(1), 0);
+        sub.enqueue_ended(entry(1), 0);
         assert_eq!(sub.retry_deadline(), None);
         assert_eq!(Queue::load(path).0.entries(), &[entry(1)]);
     }

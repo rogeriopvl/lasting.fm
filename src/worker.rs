@@ -117,6 +117,11 @@ pub fn run(rx: Receiver<Msg>, data_dir: &Path) {
                 }
             }
         }
+        // SCR-23: after the outputs, so the next track's now-playing goes out first and the
+        // finished one is never shown as both playing and played.
+        if !machine.in_scrobbled_play() {
+            submitter.release(clock::mono_now());
+        }
     }
 }
 

@@ -145,6 +145,15 @@ impl Scrobbler {
         self.next().map(|(at, _)| at.max(self.clock))
     }
 
+    /// True while the current play, playing or paused, has already produced its scrobble:
+    /// sending it must wait until this turns false (SCR-23).
+    pub fn in_scrobbled_play(&self) -> bool {
+        match &self.state {
+            State::Idle => false,
+            State::Playing { play, .. } | State::Paused { play, .. } => play.scrobbled,
+        }
+    }
+
     /// Processes every deadline due at or before `now` (SCR-40).
     ///
     /// Callers must hand over every event already received before calling this (SCR-43):
@@ -744,6 +753,46 @@ mod tests {
         );
         assert_eq!(h.tick(150.003), vec![]);
         assert_eq!(h.tick(150.004), vec![scrobble(&a(), wall(0.0))]);
+    }
+
+    #[test]
+    fn t25_scrobbled_play_lasts_until_the_play_ends() {
+        let scrobbled = || {
+            let mut h = H::playing_a();
+            assert!(!h.0.in_scrobbled_play());
+            h.tick(150.0);
+            assert!(h.0.in_scrobbled_play());
+            h
+        };
+        // A pause and resume, or a duplicate event, is still the same play.
+        let mut h = scrobbled();
+        h.ev(PlayerEvent::Playing(a()), 160.0);
+        assert!(h.0.in_scrobbled_play());
+        h.ev(PlayerEvent::Paused(a()), 200.0);
+        assert!(h.0.in_scrobbled_play());
+        h.ev(PlayerEvent::Playing(a()), 260.0);
+        assert!(h.0.in_scrobbled_play());
+
+        for event in [
+            PlayerEvent::Playing(b()),
+            PlayerEvent::Playing(s()),
+            PlayerEvent::Stopped,
+            PlayerEvent::MusicQuit,
+            PlayerEvent::Sleep,
+        ] {
+            let mut h = scrobbled();
+            h.ev(event, 200.0);
+            assert!(!h.0.in_scrobbled_play());
+        }
+        // Repeat-one: the loop starts a new play.
+        let mut h = scrobbled();
+        h.tick(305.0);
+        assert!(!h.0.in_scrobbled_play());
+        // The pause expires.
+        let mut h = scrobbled();
+        h.ev(PlayerEvent::Paused(a()), 200.0);
+        h.tick(800.0);
+        assert!(!h.0.in_scrobbled_play());
     }
 
     #[test]
