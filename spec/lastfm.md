@@ -3,7 +3,7 @@
 > **Verification status:** checked against the official docs (Desktop How-To, Auth Spec,
 > Scrobbling 2.0, and the `auth.getToken`, `auth.getSession`, `track.updateNowPlaying` and
 > `track.scrobble` method pages) on 2026-12-17 (Q-8). Statements tagged **[docs]** come from
-> them. The docs show XML only; the JSON layout of responses is unverified until M4.
+> them. The docs show XML only, so the JSON layout of responses is read leniently (LFM-33).
 
 ## 1. Protocol basics
 

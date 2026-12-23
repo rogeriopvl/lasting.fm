@@ -42,8 +42,7 @@ playing.
 ### Homebrew
 
 ```sh
-brew tap rogeriopvl/tap
-brew install --HEAD lastingfm
+brew install rogeriopvl/tap/lastingfm
 ```
 
 ### From source

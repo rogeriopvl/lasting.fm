@@ -1,6 +1,6 @@
 //! Last.fm web API: request signing and a minimal blocking client (spec/lastfm.md).
 //!
-//! Protocol details follow lastfm.md and are still tagged [assumed, Q-8] there.
+//! Protocol details follow lastfm.md, which was checked against the official docs (Q-8).
 
 use std::fmt;
 use std::time::Duration;
