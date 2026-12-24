@@ -54,7 +54,7 @@ and inspect it.
 | D-8 | Secrets (API key, secret, session key) live in the login Keychain, entered via `BIN auth`; no config file. | No plain-text secrets on disk; no UI needed. |
 | D-9 | Keychain access goes through `/usr/bin/security`. | Keychain ACL then trusts a stable Apple binary, so `brew upgrade` / `cargo install` don't trigger access prompts for an unsigned, rebuilt binary. |
 | D-10 | Two threads, blocking I/O, no async runtime; `ureq` with native TLS. | Minimal footprint. |
-| D-11 | Distribution: a Homebrew tap only, for now (formula in `packaging/homebrew/`). The formula has no `service` block; `BIN install` owns the LaunchAgent. | `cargo install` dropped by the owner (2026-12-17). A `brew services` plist would run a second daemon next to ours. |
+| D-11 | Distribution: a Homebrew tap only, for now (the formula lives only in [rogeriopvl/homebrew-tap](https://github.com/rogeriopvl/homebrew-tap)). The formula has no `service` block; `BIN install` owns the LaunchAgent. | `cargo install` dropped by the owner (2026-12-17). A `brew services` plist would run a second daemon next to ours. |
 | D-12 | Losing the in-progress play on crash is acceptable. | Rare; low value. |
 | D-13 | Executable, Cargo package and Homebrew formula are all `lastingfm`. | Cargo rejects `.` in names; one name everywhere is consistent. `lastingfm` was free on crates.io and in Homebrew (checked 2026-12-17). |
 | D-14 | Track identity is `artist` + `name` + `album`; duration is excluded and updated in place. | Music corrects `Total Time` during a play; including it would drop the play and lose the scrobble. [verified] |
