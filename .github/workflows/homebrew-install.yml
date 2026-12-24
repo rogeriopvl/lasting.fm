@@ -1,0 +1,43 @@
+# Installs the released formula the way the README says, on a clean Mac.
+# Run it by hand after updating the tap, before publishing a release.
+name: Homebrew install
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/homebrew-install.yml
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - name: Install
+        run: |
+          brew update --quiet
+          brew --version
+          brew install rogeriopvl/tap/lastingfm
+
+      - name: Check that the bottle was used
+        run: |
+          brew info --json=v2 rogeriopvl/tap/lastingfm |
+            jq -e '.formulae[0].installed[0] | {version, poured_from_bottle}
+              | if .poured_from_bottle then . else error("built from source") end'
+          lastingfm --version
+
+      - name: Install the background agent
+        run: |
+          plist="$HOME/Library/LaunchAgents/fm.lasting.agent.plist"
+          lastingfm install
+          sleep 3
+          lastingfm status
+          plutil -p "$plist"
+          # SYS-31: a versioned Cellar path would break after an upgrade.
+          test "$(plutil -extract ProgramArguments.0 raw "$plist")" = "$(brew --prefix)/bin/lastingfm"
+          lastingfm status | grep -Eq '^daemon: +running, agent installed'
+          lastingfm uninstall
+          test ! -e "$plist"
