@@ -159,6 +159,16 @@ The behaviour is specified in [`spec/`](spec/README.md): scrobbling rules, the L
 integration and the system side, each requirement with an ID referenced from the code
 and tests. Read it before changing behaviour, and update it with the change.
 
+### Releasing
+
+1. Set the version in `Cargo.toml` (and `Cargo.lock`), and merge to `main` with green CI.
+2. Tag that commit `v<version>`, push the tag, and draft the GitHub release.
+3. In [homebrew-tap](https://github.com/rogeriopvl/homebrew-tap), open a PR that updates
+   `url` and `sha256` in `Formula/lastingfm.rb`. Once its CI is green, run the
+   `brew pr-pull` workflow with the PR number and head commit (don't use the merge
+   button: the workflow publishes the bottle and lands the PR).
+4. Check `brew install rogeriopvl/tap/lastingfm`, then publish the release.
+
 Contributions are welcome: please open an issue to discuss larger changes first.
 
 ## License
