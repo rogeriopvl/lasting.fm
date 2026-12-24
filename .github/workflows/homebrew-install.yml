@@ -38,6 +38,6 @@ jobs:
           plutil -p "$plist"
           # SYS-31: a versioned Cellar path would break after an upgrade.
           test "$(plutil -extract ProgramArguments.0 raw "$plist")" = "$(brew --prefix)/bin/lastingfm"
-          lastingfm status | grep -q 'running, agent installed'
+          lastingfm status | grep -Eq '^daemon: +running, agent installed'
           lastingfm uninstall
           test ! -e "$plist"
